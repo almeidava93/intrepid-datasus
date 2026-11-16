@@ -29,9 +29,10 @@
 --   Primary care codes (0301010064 / 0301010250) are restricted to doctors
 --   (CBO 225xxx / 2231xx); 0301010250 can also be billed by other professionals.
 --
--- Depression-related: main diagnosis PA_CIDPRI in ICD-10 F32 (depressive
---   episode) or F33 (recurrent depressive disorder). Edit `depression_cid`
---   below to widen it (e.g. F34.1 dysthymia, F41.2 mixed anxiety-depression).
+-- Depression-related: main diagnosis PA_CIDPRI is ICD-10 F32 (depressive
+--   episode) or F33 (recurrent depressive disorder), any subcode, or F34.1
+--   (dysthymia) or F41.2 (mixed anxiety and depressive disorder). Codes are
+--   matched by prefix; edit `depression_cid` below to change the list.
 --
 -- Period: month of care PA_CMP Jan/2018-Dec/2023. Records are read from
 --   processing months (competencia) up to Jun/2024 to catch late reports.
@@ -64,9 +65,11 @@ params AS (
 ),
 
 depression_cid(prefixo) AS (
-    VALUES ('F32'), ('F33')
-    -- , ('F341')   -- dysthymia
-    -- , ('F412')   -- mixed anxiety and depressive disorder
+    -- Prefix match: 'F32' covers F32 and F320-F329; 'F341' covers F341 only.
+    VALUES ('F32'),    -- depressive episode (all subcodes)
+           ('F33'),    -- recurrent depressive disorder (all subcodes)
+           ('F341'),   -- dysthymia
+           ('F412')    -- mixed anxiety and depressive disorder
 ),
 
 visit_rules(proc, modalidade, apenas_ped_mfc) AS (
