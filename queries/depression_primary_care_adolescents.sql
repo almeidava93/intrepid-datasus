@@ -6,7 +6,7 @@
 -- Run:    uv run datasus query -F queries/depression_primary_care_adolescents.sql
 --
 -- Needs:  pa for competencias 201801-202406 (all states) and the SIGTAP lookups:
---           uv run datasus fetch -f 201801-202406
+--           uv run datasus fetch -f 201801 -t 202406
 --           uv run datasus sigtap fetch
 --
 -- -----------------------------------------------------------------------------
