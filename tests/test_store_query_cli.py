@@ -123,3 +123,57 @@ def test_cli_bad_args(store):
     assert run(store, "fetch", "-s", "XX", "-f", "2025").exit_code != 0
     assert run(store, "fetch", "-s", "SP").exit_code != 0  # --from required
     assert run(store, "fetch", "-s", "SP", "-f", "2025", "-t", "2024").exit_code != 0
+
+
+class _FakePool:
+    """In-process stand-in for ProcessPoolExecutor whose 'workers' can die."""
+    made = 0
+
+    def __init__(self, max_workers):
+        type(self).made += 1
+        self.broken = False
+
+    def submit(self, fn, *args):
+        from concurrent.futures import Future
+        from concurrent.futures.process import BrokenProcessPool
+        if self.broken:
+            raise BrokenProcessPool("broken")
+        f = Future()
+        try:
+            f.set_result(fn(*args))
+        except SystemExit:  # the fake worker "dies"
+            self.broken = True
+            f.set_exception(BrokenProcessPool("A child process terminated abruptly"))
+        except Exception as ex:
+            f.set_exception(ex)
+        return f
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        pass
+
+
+def test_fetch_survives_a_dead_worker(tmp_path, monkeypatch):
+    from intrepid_datasus import cli, fetch as fetch_mod
+
+    parts = [part("PASP2101a.dbc", 300), part("PARJ2101a.dbc", 200), part("PAAC2101.dbc", 100)]
+    calls = {}
+
+    def fake_build(p, root, keep_dbc=False):
+        calls[p.uf] = calls.get(p.uf, 0) + 1
+        if p.uf == "RJ" and calls["RJ"] == 1:
+            raise SystemExit  # crash once
+        if p.uf == "AC":
+            raise SystemExit  # crash every time
+        return fetch_mod.Result(p, 5, 10, 0.0)
+
+    _FakePool.made = 0
+    monkeypatch.setattr(cli, "_remote", lambda *a: parts)
+    monkeypatch.setattr(cli, "ProcessPoolExecutor", _FakePool)
+    monkeypatch.setattr(fetch_mod, "build_partition", fake_build)
+    store = Store(tmp_path / "data")
+    r = run(store, "fetch", "-s", "all", "-f", "202101", "-y")
+    assert r.exit_code == 1, r.output  # 1 because AC failed; the run itself finished
+    assert calls == {"SP": 1, "RJ": 2, "AC": cli.MAX_CRASHES}
+    assert "2 fetched, 1 failed" in r.output
+    assert {v["uf"] for v in store.manifest().values()} == {"SP", "RJ"}
+    assert _FakePool.made == 1 + 1 + cli.MAX_CRASHES

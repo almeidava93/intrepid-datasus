@@ -11,12 +11,14 @@ import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 CHUNK = 1_000_000  # records per Parquet row group
 ORIGIN_COL = "_ARQUIVO_ORIGEM"
+
+# Bytes that str.strip() removes once decoded as Latin-1 (\t-\r, \x1c-\x1f, space, \x85, \xa0).
+_SPACE = np.array([chr(b).isspace() for b in range(256)])
 
 
 def read_dbf_header(path: Path) -> tuple[int, int, int, list[tuple[str, int, int]]]:
@@ -51,12 +53,9 @@ def dbf_to_parquet(dbf: Path, out: Path, origin: str) -> int:
                 for s in range(0, nrec, CHUNK):
                     block = np.ascontiguousarray(mm[s : s + CHUNK])
                     block = block[block[:, 0] != ord("*")]  # drop deleted records
-                    cols = {}
-                    for name, o, width in fields:
-                        raw = block[:, o : o + width].copy().view(f"S{width}").ravel()
-                        ser = pd.Series(raw, dtype=object).str.decode("latin-1").str.strip()
-                        cols[name] = pa.array(ser.where(ser != "", None), type=pa.string())
-                    cols[ORIGIN_COL] = pa.array([origin] * len(block), type=pa.string())
+                    n = len(block)
+                    cols = {name: _text_column(block[:, o : o + width]) for name, o, width in fields}
+                    cols[ORIGIN_COL] = _constant_column(origin, n)
                     writer.write_table(pa.table(cols, schema=schema))
                     written += len(block)
             finally:
@@ -65,6 +64,49 @@ def dbf_to_parquet(dbf: Path, out: Path, origin: str) -> int:
             writer.write_table(schema.empty_table())
     os.replace(tmp, out)  # a file only gets its final name once complete
     return written
+
+
+def _text_column(field: np.ndarray) -> pa.Array:
+    """Turn an (n, width) byte matrix of one DBF field into an Arrow string array.
+
+    Same result as decoding each value as Latin-1 after dropping trailing NUL bytes,
+    then str.strip(), with blanks as NULL, but built from NumPy buffers directly. Going
+    through Python or pandas objects once crashed a worker inside pyarrow (access
+    violation in arrow_python.dll) on a large file.
+    """
+    n, width = field.shape
+    if width == 0:
+        return pa.nulls(n, pa.string())
+    col = np.arange(width)
+    # trailing NULs end the value (NumPy's S dtype drops them, as the old code did)
+    nonnul = field != 0
+    end0 = np.where(nonnul.any(axis=1), width - np.argmax(nonnul[:, ::-1], axis=1), 0)
+    keep = ~_SPACE[field] & (col < end0[:, None])
+    valid = keep.any(axis=1)
+    start = np.where(valid, np.argmax(keep, axis=1), 0)
+    end = np.where(valid, width - np.argmax(keep[:, ::-1], axis=1), 0)
+    sel = (col >= start[:, None]) & (col < end[:, None])
+    # Latin-1 -> UTF-8: bytes >= 0x80 become two bytes
+    vals = field[sel]
+    high = vals >= 0x80
+    pairs = np.empty((len(vals), 2), dtype=np.uint8)
+    pairs[:, 0] = np.where(high, 0xC0 | (vals >> 6), vals)
+    pairs[:, 1] = 0x80 | (vals & 0x3F)
+    data = pairs[np.column_stack([np.ones_like(high), high])]
+    lengths = (sel * (1 + (field >= 0x80))).sum(axis=1)
+    offsets = np.zeros(n + 1, dtype=np.int32)
+    np.cumsum(lengths, out=offsets[1:])
+    nulls = int(n - valid.sum())
+    bitmap = pa.py_buffer(np.packbits(valid, bitorder="little")) if nulls else None
+    return pa.Array.from_buffers(pa.string(), n, [bitmap, pa.py_buffer(offsets), pa.py_buffer(data)],
+                                 null_count=nulls)
+
+
+def _constant_column(value: str, n: int) -> pa.Array:
+    b = np.frombuffer(value.encode("utf-8"), dtype=np.uint8)
+    offsets = (np.arange(n + 1, dtype=np.int64) * len(b)).astype(np.int32)
+    return pa.Array.from_buffers(pa.string(), n, [None, pa.py_buffer(offsets), pa.py_buffer(np.tile(b, n))],
+                                 null_count=0)
 
 
 def unlink_retry(path: Path, tries: int = 6) -> None:
