@@ -8,6 +8,7 @@ import time
 from collections import defaultdict
 from decimal import Decimal
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -97,6 +98,20 @@ def _remote(types: list[FileType], states: set[str] | None, start: int, end: int
 def _parquet_estimate(parts: list[Partition]) -> float:
     return sum(p.size * p.file_type.parquet_ratio for p in parts)
 
+
+MAX_CRASHES = 3  # times a state-month may be interrupted by a dead worker before it counts as failed
+
+
+def _crashed(p: Partition, crashes: dict, queue: list, failed: list) -> None:
+    """A worker died while p was running: queue p again, unless that keeps happening."""
+    crashes[p.label] += 1
+    if crashes[p.label] >= MAX_CRASHES:
+        msg = f"worker process crashed {crashes[p.label]} times"
+        failed.append((p, msg))
+        err.print(f"[red]✗[/] {p.label}: {msg}")
+    else:
+        queue.insert(0, p)
+        err.print(f"[yellow]↻[/] {p.label}: worker process crashed; retrying")
 
 def _local(store: Store, types: list[FileType], states: set[str] | None, start: int, end: int) -> dict[str, dict]:
     """Manifest entries (by key) of the chosen tables, states and months."""
@@ -239,6 +254,7 @@ def fetch(
     from .fetch import build_partition
 
     failed: list[tuple[Partition, str]] = []
+    crashes: defaultdict[str, int] = defaultdict(int)
     done_bytes = 0
     t0 = time.time()
     try:
@@ -246,36 +262,60 @@ def fetch(
             shutil.rmtree(store.tmp, ignore_errors=True)  # leftovers from interrupted runs
             # biggest first keeps the workers busy until the end
             queue = sorted(todo, key=lambda p: -p.size)
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                running = {}
-                try:
-                    while queue or running:
-                        while queue and len(running) < workers:
-                            p = queue.pop(0)
+            running: dict = {}
+            pool = ProcessPoolExecutor(max_workers=workers)
+            try:
+                while queue or running:
+                    while queue and len(running) < workers:
+                        p = queue.pop(0)
+                        try:
                             running[pool.submit(build_partition, p, str(store.root), keep_dbc)] = p
-                        finished, _ = wait(running, return_when=FIRST_COMPLETED)
-                        for fut in finished:
+                        except BrokenProcessPool:
+                            queue.insert(0, p)
+                            break
+                    finished = wait(running, return_when=FIRST_COMPLETED)[0] if running else set()
+                    broken = False
+                    for fut in finished:
+                        p = running.pop(fut)
+                        try:
+                            r = fut.result()
+                        except BrokenProcessPool:
+                            broken = True
+                            _crashed(p, crashes, queue, failed)
+                            continue
+                        except Exception as ex:
+                            failed.append((p, str(ex)))
+                            err.print(f"[red]✗[/] {p.label}: {ex}")
+                            continue
+                        store.record(p, r.rows, r.nbytes)
+                        done_bytes += p.size
+                        n_done = len(todo) - len(queue) - len(running)
+                        rate = done_bytes / max(time.time() - t0, 1)
+                        left = (download - done_bytes) / rate if rate else 0
+                        console.print(
+                            f"[green]✓[/] [{n_done}/{len(todo)}] {p.label}: "
+                            f"{r.rows:,} rows, {human(r.nbytes)} ({r.seconds:.0f}s)"
+                            + (f"  — ~{left / 60:.0f} min left" if queue or running else "")
+                        )
+                    if broken or (not finished and queue):
+                        # A worker died (a crash in native code, or killed by the OS). That breaks
+                        # the whole pool: every running state-month fails with it. Start a new
+                        # pool and put the interrupted ones back in the queue.
+                        for fut in list(running):
                             p = running.pop(fut)
-                            n_done = len(todo) - len(queue) - len(running)
-                            try:
+                            if fut.done() and fut.exception() is None:
                                 r = fut.result()
-                            except Exception as ex:
-                                failed.append((p, str(ex)))
-                                err.print(f"[red]✗[/] {p.label}: {ex}")
-                                continue
-                            store.record(p, r.rows, r.nbytes)
-                            done_bytes += p.size
-                            rate = done_bytes / max(time.time() - t0, 1)
-                            left = (download - done_bytes) / rate if rate else 0
-                            console.print(
-                                f"[green]✓[/] [{n_done}/{len(todo)}] {p.label}: "
-                                f"{r.rows:,} rows, {human(r.nbytes)} ({r.seconds:.0f}s)"
-                                + (f"  — ~{left / 60:.0f} min left" if queue or running else "")
-                            )
-                except KeyboardInterrupt:
-                    err.print("\n[yellow]Interrupted.[/] Finished state-months are saved; run the same command to continue.")
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    raise typer.Exit(130)
+                                store.record(p, r.rows, r.nbytes)
+                                done_bytes += p.size
+                            else:
+                                _crashed(p, crashes, queue, failed)
+                        pool.shutdown(wait=True, cancel_futures=True)
+                        pool = ProcessPoolExecutor(max_workers=workers)
+            except KeyboardInterrupt:
+                err.print("\n[yellow]Interrupted.[/] Finished state-months are saved; run the same command to continue.")
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise typer.Exit(130)
+            pool.shutdown()
     except LockedError as ex:
         err.print(f"[red]{ex}[/]")
         raise typer.Exit(1)
