@@ -1,4 +1,4 @@
-"""Download one file type's state-month from the FTP and turn it into a local Parquet partition."""
+"""Download one file type's state-period from the FTP and turn it into a local Parquet partition."""
 from __future__ import annotations
 
 import ftplib
@@ -42,10 +42,15 @@ def download_partition(p: Partition, dest_dir: Path, retries: int = 5) -> list[P
     for attempt in range(1, retries + 1):
         try:
             with connect(timeout=300) as ftp:
-                ftp.cwd(p.era.ftp_dir)
                 ftp.voidcmd("TYPE I")
+                here = None
                 while pending:
-                    _download(ftp, pending[0], dest_dir / pending[0].name)
+                    f = pending[0]
+                    folder = p.era.prelim_dir if f.preliminary else p.era.ftp_dir
+                    if folder != here:
+                        ftp.cwd(folder)
+                        here = folder
+                    _download(ftp, f, dest_dir / f.name)
                     pending.pop(0)
             break
         except (*ftplib.all_errors, EOFError, RuntimeError):

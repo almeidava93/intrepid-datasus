@@ -40,9 +40,16 @@ data/
         PASP2505a.parquet   one Parquet file per original .dbc file
         PASP2505b.parquet
   bi/
+  sim_do/              SIM deaths: one file per state and YEAR
+    ano=2022/
+      uf=SP/
+        DOSP2022.parquet
   sigtap/
   manifest.json      what was fetched, from which files, when
 ```
+
+Tables of SIA keep their plain names (`pa`, `bi`); every other database prefixes its own
+with its code (`sim_do`), so two systems can never clash.
 
 Set another location with `--data-dir/-d` or the `DATASUS_DATA_DIR` environment variable.
 
@@ -50,8 +57,9 @@ Set another location with `--data-dir/-d` or the `DATASUS_DATA_DIR` environment 
 
 | Column | Type | Meaning |
 |---|---|---|
-| `competencia` | `INTEGER` | Month of the file, `YYYYMM`. |
-| `uf` | `VARCHAR` | State of the file, e.g. `SP`. |
+| `competencia` | `INTEGER` | Month of the file, `YYYYMM`, for systems published monthly (SIA). |
+| `ano` | `INTEGER` | Year of the file, `YYYY`, for systems published yearly (SIM), instead of `competencia`. |
+| `uf` | `VARCHAR` | State of the file, e.g. `SP`. What that state means depends on the system: where the facility is (SIA), where the deceased lived (SIM). |
 
 They come from the folder names, not from DATASUS. **Filter on them whenever you can**:
 DuckDB then reads only the matching folders, so a query on one month of one state is
@@ -99,4 +107,5 @@ Codes are joined to names through lookup tables shared by all databases: `ufs`,
 ## Citing
 
 Data: Ministério da Saúde / DATASUS. Cite DATASUS and the information system (e.g.
-*Sistema de Informações Ambulatoriais do SUS – SIA/SUS*) when you publish results.
+*Sistema de Informações Ambulatoriais do SUS – SIA/SUS*, *Sistema de Informações sobre
+Mortalidade – SIM*) when you publish results.

@@ -1,12 +1,15 @@
 """Local data folder: Parquet partitions plus a manifest of what was fetched.
 
-Layout (one folder per era of each file type, see ``catalog.REGISTRY``):
-    <root>/pa/competencia=202605/uf=SP/PASP2605a.parquet      (PA, 2008 onward)
-    <root>/pa_legacy/competencia=200312/uf=SP/PASP0312.parquet  (PA, 1994-2007)
+Layout (one folder per era of each file type, see ``catalog.DATABASES``):
+    <root>/pa/competencia=202605/uf=SP/PASP2605a.parquet      (SIA PA, 2008 onward)
+    <root>/pa_legacy/competencia=200312/uf=SP/PASP0312.parquet  (SIA PA, 1994-2007)
+    <root>/sim_do/ano=2022/uf=SP/DOSP2022.parquet              (SIM DO, yearly)
     <root>/manifest.json
 
-Manifest keys are '<CODE>/<UF>/<YYYYMM>' ('PA/SP/202605'). Stores written before the
-multi-table registry used '<UF>/<YYYYMM>' for PA; those keys are read as PA.
+Manifest keys are '<ID>/<UF>/<PERIOD>', where the id is the bare code for SIA ('PA/SP/202605')
+and '<DATABASE>/<CODE>' for other databases ('SIM/DO/SP/2022'). Each entry's 'competencia'
+holds the period in its type's unit (YYYYMM, or YYYY for yearly types). Stores written before
+the multi-table registry used '<UF>/<YYYYMM>' for PA; those keys are read as PA.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .catalog import REGISTRY, Era, Partition
+from .catalog import Era, Partition, file_type
 
 DEFAULT_ROOT = Path("data")
 
@@ -37,7 +40,7 @@ def _upgrade(data: dict[str, dict]) -> dict[str, dict]:
     for k, v in data.items():
         if k.count("/") == 1:
             k = "PA/" + k
-        out[k] = {"table": k.split("/")[0], **v}
+        out[k] = {"table": k.rsplit("/", 2)[0], **v}
     return out
 
 
@@ -52,8 +55,9 @@ class Store:
         return self.root / era.key
 
     def partition_dir(self, uf: str, comp: int, table: str = "PA") -> Path:
-        era = REGISTRY[table].era_for(comp)
-        return self.era_dir(era) / f"competencia={comp}" / f"uf={uf}"
+        """Folder of one partition; ``comp`` is the period in the type's unit (YYYYMM or YYYY)."""
+        ft = file_type(table)
+        return self.era_dir(ft.era_for(comp)) / f"{ft.period_col}={comp}" / f"uf={uf}"
 
     # --------------------------------------------------------- manifest
     def manifest(self) -> dict[str, dict]:
@@ -94,7 +98,7 @@ class Store:
 
     # -------------------------------------------------------- partitions
     def staging_dir(self, p: Partition) -> Path:
-        return self.tmp / f"{p.table}{p.uf}{p.competencia}"
+        return self.tmp / f"{p.table.replace('/', '_')}{p.uf}{p.competencia}"
 
     def publish(self, p: Partition, built: Path) -> int:
         """Replace the partition folder with a freshly built one; returns its size in bytes."""
@@ -111,10 +115,10 @@ class Store:
         return sum(f.stat().st_size for f in final.glob("*.parquet"))
 
     def remove(self, keys: list[str]) -> int:
-        """Delete partitions by manifest key ('PA/SP/202605'); returns bytes freed."""
+        """Delete partitions by manifest key ('PA/SP/202605', 'SIM/DO/SP/2022'); returns bytes freed."""
         freed = 0
         for key in keys:
-            table, uf, comp = key.split("/")
+            table, uf, comp = key.rsplit("/", 2)
             d = self.partition_dir(uf, int(comp), table)
             if d.exists():
                 freed += sum(f.stat().st_size for f in d.glob("*"))

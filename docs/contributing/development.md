@@ -6,9 +6,50 @@ uv run pytest
 
 Docs: [Adding a database](adding-a-database.md) explains how the documentation is laid out.
 
-Source: `src/intrepid_datasus/` — `catalog.py` (registry of SIA file types, FTP listing, states, periods), `convert.py`
-(.dbc → Parquet), `store.py` (local layout and manifest), `fetch.py`, `query.py` (DuckDB views),
-`dictionary.py` (column descriptions), `cli.py`.
+Source: `src/intrepid_datasus/` — `catalog.py` (registry of databases and their file types, FTP listing, states,
+periods), `convert.py` (.dbc → Parquet), `store.py` (local layout and manifest), `fetch.py`, `query.py` (DuckDB
+views), `dictionary.py` (SIA column descriptions), `dictionary_sim.py` (SIM), `cli.py`.
+
+## How databases are modelled
+
+`catalog.DATABASES` holds one `Database` per DATASUS system: its code (`SIA`, `SIM`), its
+name, its file types (a dict by code, in display order) and the codes used when `--table`
+is not given. The CLI picks databases with `--database/-D` (default `sia`) and tables
+within them with `--table/-T`:
+
+| Command | Tables |
+|---|---|
+| `datasus fetch ...` | SIA `pa`, as before databases existed |
+| `datasus fetch -T all ...` | every SIA file type, as before |
+| `datasus fetch -D sim ...` | SIM's default, `do` |
+| `datasus status -D all -T all` | every table of every database |
+| `datasus fetch -T do ...` | error: *do is a SIM table: add --database sim* |
+
+**SIA keeps everything it had**, so stores, scripts and imports written before SIM keep
+working: `catalog.REGISTRY` is still SIA's dict (the `Database` holds the same object),
+`DEFAULT_TABLES` is still `("PA",)`, SIA ids are bare codes (`PA`), its manifest keys stay
+`PA/SP/202605` and its views stay unprefixed (`pa`, `bi`). Every **other** database:
+
+- has ids `<DATABASE>/<CODE>` (`SIM/DO`), so manifest keys are `SIM/DO/SP/2022`. An older
+  version reading such a manifest ignores those entries (their `table` matches none of its codes);
+- prefixes its era keys, hence its folders and views, with its code (`sim_do`), so no table
+  of one database can collide with another's (SIH's `SP` and CNES's `PF` would otherwise
+  sit next to SIA's tables).
+
+Two things vary by file type and are set on the `FileType`:
+
+| Field | SIA | SIM | What it changes |
+|---|---|---|---|
+| `period` | `"month"` | `"year"` | partition column (`competencia=YYYYMM` / `ano=YYYY`), `Era.first`/`last` units, how `--from/--to` (always `YYYY` or `YYYYMM`) select files (`FileType.span`), labels and gap counts |
+| `pattern` | default `<CODE><UF><YY><MM>[part].dbc` | `^DO(?P<uf>[A-Z]{2})(?P<yyyy>\d{4})\.DBC$` | file names; groups `uf`, `yyyy` or `yy`, `mm` (monthly), `letter`/`num` (parts) |
+
+An `Era` can also have a `prelim_dir`, a folder with periods DATASUS has not closed yet
+(SIM, SINASC and SINAN publish the current year in `PRELIM/`). Files there are marked
+`preliminary`; a file in the final folder wins over one there; the manifest signature keys
+them `PRELIM/<name>`, so the partition is rebuilt when DATASUS moves the file to the final
+folder. And an `Era` can define `derived` columns, `(name, SQL)` pairs added to the typed
+view (SIM's `idade_anos`, `sexo_mf`, `data_obito`, ...). Give them names that no raw column
+has, ignoring case: DuckDB names are case-insensitive.
 
 ## How file types are modelled
 
@@ -38,6 +79,28 @@ keeps only the parts, which are the newer publication; keeping both would double
 
 The manifest used to key PA entries as `SP/202605`; `Store.manifest()` reads such keys as
 PA, and the next write saves them in the new form.
+
+## Adding a new database
+
+1. **Survey the FTP** as in step 1 below: list every folder of the system, every file-name
+   pattern, the period (month or year), national files that repeat the state files (SIM's
+   `DOBR<YYYY>` = the sum of the 27 states, so it is not read; a `uf` that is not a state is
+   dropped by `FileType.parse`), and preliminary folders. Probe every header (SIM: 837 files in a few
+   minutes with 6 threads) and group the files by column set.
+2. **Dictionary**: a new module `dictionary_<db>.py`, with its own `PARTITION` (`ano` instead of
+   `competencia` for a yearly system), every column of every year, the columns to cast and any
+   derived columns. Add a page under `docs/reference/` for it.
+3. **Registry** (`catalog.py`): define the folders, the `FileType`s with `database=`,
+   `period=` and `pattern=`, era keys prefixed with the database code, a `<DB>_REGISTRY`
+   dict and a `Database` entry in `DATABASES`. Nothing in `store.py`, `fetch.py`, `query.py`
+   or `cli.py` should need to change; if it does, generalise it rather than special-casing.
+4. **Tests**: copy `tests/test_sim.py`: registry, names accepted and rejected (national
+   files, other systems' names), periods, preliminary files, `--database`, a conversion with
+   the real column names of two layouts, the typed view, and the CLI. Keep SIA's tests green
+   untouched: they are the proof that nothing broke.
+5. **Docs**: follow [Adding a database](adding-a-database.md).
+6. **Check for real** (step 6 below) with `-D <db>`, and check that an existing SIA store
+   still reads and that `fetch --dry-run` on stored months still says *up to date*.
 
 ## Adding a new SIA file type
 

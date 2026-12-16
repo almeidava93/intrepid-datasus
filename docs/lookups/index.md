@@ -1,8 +1,7 @@
 # Reference data
 
 The data files hold codes; these lookup tables turn them into names. They are shared by
-every database: the same `cid10` table names diagnoses in SIA and, when they are added,
-in hospital admissions and death certificates.
+every database: the same `cid10` table names diagnoses in SIA and causes of death in SIM.
 
 | Table | Turns into a name | Available |
 |---|---|---|
@@ -82,7 +81,8 @@ SIGTAP procedure groups (first 2 digits):
 ## cid10
 
 ICD-10 codes as used by SUS (`sigtap_cid`). Join `pa.PA_CIDPRI`, `PA_CIDSEC` or
-`PA_CIDCAS` to `codigo`.
+`PA_CIDCAS` to `codigo`, or SIM's underlying cause `sim_do.CAUSABAS` (3- and 4-character
+codes both join: see [SIM pitfalls](../databases/sim/data-notes.md#5-cause-codes-have-3-or-4-characters)).
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -93,7 +93,8 @@ ICD-10 codes as used by SUS (`sigtap_cid`). Join `pa.PA_CIDPRI`, `PA_CIDSEC` or
 
 ## ocupacoes
 
-CBO occupations (`sigtap_ocupacao`). Join `pa.PA_CBOCOD` to `codigo`.
+CBO occupations (`sigtap_ocupacao`). Join `pa.PA_CBOCOD` to `codigo`, or `sim_do.OCUP` from 2006
+(earlier SIM years use the older CBO-94 codes, which do not join).
 
 | Column | Type | Meaning |
 |---|---|---|

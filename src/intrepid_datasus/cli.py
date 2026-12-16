@@ -1,4 +1,7 @@
-"""datasus — download and query SIA/SUS outpatient data (PA, Produção Ambulatorial, by default)."""
+"""datasus — download and query DATASUS data: SIA/SUS outpatient care (the default) and SIM mortality.
+
+Choose the database with --database/-D (sia, sim) and its tables with --table/-T.
+"""
 from __future__ import annotations
 
 import re
@@ -8,6 +11,7 @@ import time
 from collections import defaultdict
 from decimal import Decimal
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -37,8 +41,14 @@ FromOpt = Annotated[Optional[str], typer.Option("--from", "-f", help="First mont
 ToOpt = Annotated[Optional[str], typer.Option("--to", "-t", help="Last month: YYYYMM or YYYY (default: same as --from).")]
 TableOpt = Annotated[Optional[str], typer.Option(
     "--table", "-T",
-    help="SIA file types: a code like 'pa', several like 'pa,bi', or 'all' (default: pa). "
-         f"Available: {', '.join(c.lower() for c in catalog.REGISTRY)}.",
+    help="Tables of the chosen database(s): a code like 'pa', several like 'pa,bi', or 'all' "
+         "(default: pa for SIA, do for SIM). "
+         + " ".join(f"{db.code}: {', '.join(c.lower() for c in db.types)}." for db in catalog.DATABASES.values()),
+)]
+DatabaseOpt = Annotated[Optional[str], typer.Option(
+    "--database", "-D",
+    help="DATASUS database: " + ", ".join(f"{db.code.lower()} ({db.name})" for db in catalog.DATABASES.values())
+         + "; several like 'sia,sim', or 'all'. Default: sia.",
 )]
 
 
@@ -57,6 +67,15 @@ def human(n: float) -> str:
 
 def fmt_comp(c: int) -> str:
     return f"{c // 100}-{c % 100:02d}"
+
+
+def tname(ft: FileType) -> str:
+    """Name of a table in messages: 'pa' for SIA, 'sim do' for other databases."""
+    return ft.label.lower()
+
+
+def unit(ft: FileType) -> str:
+    return "Months" if ft.period == "month" else "Years"
 
 
 def _range(start: str | None, end: str | None, *, required: bool) -> tuple[int, int]:
@@ -81,9 +100,9 @@ def _states(value: str) -> set[str] | None:
         raise typer.BadParameter(str(ex)) from None
 
 
-def _tables(value: str | None) -> list[FileType]:
+def _tables(value: str | None, database: str | None = None) -> list[FileType]:
     try:
-        return catalog.parse_tables(value)
+        return catalog.parse_tables(value, database)
     except ValueError as ex:
         raise typer.BadParameter(str(ex)) from None
 
@@ -91,18 +110,38 @@ def _tables(value: str | None) -> list[FileType]:
 def _remote(types: list[FileType], states: set[str] | None, start: int, end: int) -> list[Partition]:
     with console.status("Listing files on ftp.datasus.gov.br ..."):
         files = catalog.list_remote(types, start, end)
-    return catalog.select(catalog.group(files), states, start, end, {ft.code for ft in types})
+    return catalog.select(catalog.group(files), states, start, end, {ft.id for ft in types})
+
+
+def _parts_word(types: list[FileType]) -> str:
+    kinds = {ft.period for ft in types}
+    return "state-months" if kinds == {"month"} else "state-years" if kinds == {"year"} else "state-periods"
 
 
 def _parquet_estimate(parts: list[Partition]) -> float:
     return sum(p.size * p.file_type.parquet_ratio for p in parts)
 
 
+MAX_CRASHES = 3  # times a state-month may be interrupted by a dead worker before it counts as failed
+
+
+def _crashed(p: Partition, crashes: dict, queue: list, failed: list) -> None:
+    """A worker died while p was running: queue p again, unless that keeps happening."""
+    crashes[p.label] += 1
+    if crashes[p.label] >= MAX_CRASHES:
+        msg = f"worker process crashed {crashes[p.label]} times"
+        failed.append((p, msg))
+        err.print(f"[red]✗[/] {p.label}: {msg}")
+    else:
+        queue.insert(0, p)
+        err.print(f"[yellow]↻[/] {p.label}: worker process crashed; retrying")
+
 def _local(store: Store, types: list[FileType], states: set[str] | None, start: int, end: int) -> dict[str, dict]:
-    """Manifest entries (by key) of the chosen tables, states and months."""
-    codes = {ft.code for ft in types}
+    """Manifest entries (by key) of the chosen tables, states and months (YYYYMM; yearly tables by year)."""
+    spans = {ft.id: ft.span(start, end) for ft in types}
     return {k: v for k, v in store.manifest().items()
-            if v["table"] in codes and start <= v["competencia"] <= end and (states is None or v["uf"] in states)}
+            if v["table"] in spans and spans[v["table"]][0] <= v["competencia"] <= spans[v["table"]][1]
+            and (states is None or v["uf"] in states)}
 
 
 @app.callback()
@@ -128,34 +167,37 @@ def available(
     start: FromOpt = None,
     end: ToOpt = None,
     table: TableOpt = None,
+    database: DatabaseOpt = None,
     by: Annotated[str, typer.Option(help="Group rows by 'state' or 'year'.")] = "state",
 ):
     """Show what DATASUS has on the FTP (nothing is downloaded).
 
     Examples:  datasus available -s SP -f 2025      datasus available -T all -s AC -f 202605
+               datasus available -D sim -s SP      (SIM deaths, one file per state and year)
     """
-    types = _tables(table)
+    types = _tables(table, database)
     s, e = _range(start, end, required=False)
     parts = _remote(types, _states(states), s, e)
     if not parts:
         console.print("No files match.")
         return
     for ft in types:
-        mine = [p for p in parts if p.table == ft.code]
+        mine = [p for p in parts if p.table == ft.id]
         if mine:
             _available_table(ft, mine, by)
     console.print(f"Estimated local size as Parquet: ~{human(_parquet_estimate(parts))}")
 
 
 def _available_table(ft: FileType, parts: list[Partition], by: str) -> None:
-    key = (lambda p: p.uf) if by == "state" else (lambda p: p.competencia // 100)
+    year = (lambda p: p.competencia // 100) if ft.period == "month" else (lambda p: p.competencia)
+    key = (lambda p: p.uf) if by == "state" else year
     groups: dict = defaultdict(list)
     for p in parts:
         groups[key(p)].append(p)
 
-    t = Table(title=f"Available on DATASUS FTP: {ft.code.lower()} ({ft.name})", show_footer=True)
+    t = Table(title=f"Available on DATASUS FTP: {tname(ft)} ({ft.name})", show_footer=True)
     t.add_column("State" if by == "state" else "Year", footer="Total")
-    t.add_column("Months", justify="right", footer=f"{len({p.competencia for p in parts}):,}")
+    t.add_column(unit(ft), justify="right", footer=f"{len({p.competencia for p in parts}):,}")
     t.add_column("From")
     t.add_column("To")
     t.add_column("Files", justify="right", footer=f"{sum(len(p.files) for p in parts):,}")
@@ -163,9 +205,12 @@ def _available_table(ft: FileType, parts: list[Partition], by: str) -> None:
     for k in sorted(groups):
         g = groups[k]
         comps = sorted({p.competencia for p in g})
-        t.add_row(str(k), f"{len(comps):,}", fmt_comp(comps[0]), fmt_comp(comps[-1]),
+        t.add_row(str(k), f"{len(comps):,}", ft.fmt(comps[0]), ft.fmt(comps[-1]),
                   f"{sum(len(p.files) for p in g):,}", human(sum(p.size for p in g)))
     console.print(t)
+    prelim = sorted({p.competencia for p in parts if p.preliminary})
+    if prelim:
+        console.print(f"[yellow]Preliminary[/] (DATASUS has not closed them yet): {', '.join(map(ft.fmt, prelim))}.")
 
 
 # -------------------------------------------------------------------- fetch
@@ -176,6 +221,7 @@ def fetch(
     start: FromOpt = None,
     end: ToOpt = None,
     table: TableOpt = None,
+    database: DatabaseOpt = None,
     workers: Annotated[int, typer.Option("--workers", "-w", min=1, max=8,
         help="State-months processed in parallel. Each needs a few GB of temporary disk.")] = 3,
     force: Annotated[bool, typer.Option(help="Re-download even if the local copy is current.")] = False,
@@ -202,9 +248,11 @@ def fetch(
                datasus fetch -T abo -s SP -f 2024  (APAC post-bariatric follow-up, from 2014)
                datasus fetch -T acf -s SP -f 2024  (APAC arteriovenous fistula for dialysis, from 2014-08)
                datasus fetch -T amp -s SP -f 2025  (APAC pre-dialysis kidney disease follow-up, from 2016-03)
+               datasus fetch -D sim -s SP -f 2022  (SIM deaths of SP residents in 2022)
+               datasus fetch -D sim -f 1996 -t 2025  (SIM, every state, 1996-2025)
     """
     store = _store(ctx)
-    types = _tables(table)
+    types = _tables(table, database)
     s, e = _range(start, end, required=True)
     parts = _remote(types, _states(states), s, e)
     if not parts:
@@ -214,7 +262,7 @@ def fetch(
     todo = parts if force else [p for p in parts if not store.is_current(p)]
     download = sum(p.size for p in todo)
     console.print(
-        f"[bold]{len(parts):,}[/] state-months match: {len(parts) - len(todo):,} already up to date, "
+        f"[bold]{len(parts):,}[/] {_parts_word(types)} match: {len(parts) - len(todo):,} already up to date, "
         f"[bold]{len(todo):,}[/] to fetch ({sum(len(p.files) for p in todo):,} files, {human(download)} download, "
         f"~{human(_parquet_estimate(todo))} on disk)."
     )
@@ -239,6 +287,7 @@ def fetch(
     from .fetch import build_partition
 
     failed: list[tuple[Partition, str]] = []
+    crashes: defaultdict[str, int] = defaultdict(int)
     done_bytes = 0
     t0 = time.time()
     try:
@@ -246,36 +295,60 @@ def fetch(
             shutil.rmtree(store.tmp, ignore_errors=True)  # leftovers from interrupted runs
             # biggest first keeps the workers busy until the end
             queue = sorted(todo, key=lambda p: -p.size)
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                running = {}
-                try:
-                    while queue or running:
-                        while queue and len(running) < workers:
-                            p = queue.pop(0)
+            running: dict = {}
+            pool = ProcessPoolExecutor(max_workers=workers)
+            try:
+                while queue or running:
+                    while queue and len(running) < workers:
+                        p = queue.pop(0)
+                        try:
                             running[pool.submit(build_partition, p, str(store.root), keep_dbc)] = p
-                        finished, _ = wait(running, return_when=FIRST_COMPLETED)
-                        for fut in finished:
+                        except BrokenProcessPool:
+                            queue.insert(0, p)
+                            break
+                    finished = wait(running, return_when=FIRST_COMPLETED)[0] if running else set()
+                    broken = False
+                    for fut in finished:
+                        p = running.pop(fut)
+                        try:
+                            r = fut.result()
+                        except BrokenProcessPool:
+                            broken = True
+                            _crashed(p, crashes, queue, failed)
+                            continue
+                        except Exception as ex:
+                            failed.append((p, str(ex)))
+                            err.print(f"[red]✗[/] {p.label}: {ex}")
+                            continue
+                        store.record(p, r.rows, r.nbytes)
+                        done_bytes += p.size
+                        n_done = len(todo) - len(queue) - len(running)
+                        rate = done_bytes / max(time.time() - t0, 1)
+                        left = (download - done_bytes) / rate if rate else 0
+                        console.print(
+                            f"[green]✓[/] [{n_done}/{len(todo)}] {p.label}: "
+                            f"{r.rows:,} rows, {human(r.nbytes)} ({r.seconds:.0f}s)"
+                            + (f"  — ~{left / 60:.0f} min left" if queue or running else "")
+                        )
+                    if broken or (not finished and queue):
+                        # A worker died (a crash in native code, or killed by the OS). That breaks
+                        # the whole pool: every running state-month fails with it. Start a new
+                        # pool and put the interrupted ones back in the queue.
+                        for fut in list(running):
                             p = running.pop(fut)
-                            n_done = len(todo) - len(queue) - len(running)
-                            try:
+                            if fut.done() and fut.exception() is None:
                                 r = fut.result()
-                            except Exception as ex:
-                                failed.append((p, str(ex)))
-                                err.print(f"[red]✗[/] {p.label}: {ex}")
-                                continue
-                            store.record(p, r.rows, r.nbytes)
-                            done_bytes += p.size
-                            rate = done_bytes / max(time.time() - t0, 1)
-                            left = (download - done_bytes) / rate if rate else 0
-                            console.print(
-                                f"[green]✓[/] [{n_done}/{len(todo)}] {p.label}: "
-                                f"{r.rows:,} rows, {human(r.nbytes)} ({r.seconds:.0f}s)"
-                                + (f"  — ~{left / 60:.0f} min left" if queue or running else "")
-                            )
-                except KeyboardInterrupt:
-                    err.print("\n[yellow]Interrupted.[/] Finished state-months are saved; run the same command to continue.")
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    raise typer.Exit(130)
+                                store.record(p, r.rows, r.nbytes)
+                                done_bytes += p.size
+                            else:
+                                _crashed(p, crashes, queue, failed)
+                        pool.shutdown(wait=True, cancel_futures=True)
+                        pool = ProcessPoolExecutor(max_workers=workers)
+            except KeyboardInterrupt:
+                err.print("\n[yellow]Interrupted.[/] Finished state-months are saved; run the same command to continue.")
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise typer.Exit(130)
+            pool.shutdown()
     except LockedError as ex:
         err.print(f"[red]{ex}[/]")
         raise typer.Exit(1)
@@ -294,40 +367,47 @@ def status(
     start: FromOpt = None,
     end: ToOpt = None,
     table: TableOpt = None,
-    by: Annotated[str, typer.Option(help="Group rows by 'state', 'year' or 'month'.")] = "state",
+    database: DatabaseOpt = None,
+    by: Annotated[str, typer.Option(help="Group rows by 'state', 'year' or 'month' (yearly tables: as 'year').")] = "state",
 ):
-    """Show what is stored locally."""
+    """Show what is stored locally.
+
+    Examples:  datasus status      datasus status -T all      datasus status -D sim      datasus status -D all -T all
+    """
     store = _store(ctx)
-    types = _tables(table)
+    types = _tables(table, database)
     st = _states(states)
     s, e = _range(start, end, required=False)
-    keyf = {"state": lambda v: v["uf"], "year": lambda v: v["competencia"] // 100,
-            "month": lambda v: v["competencia"]}.get(by)
-    if keyf is None:
+    if by not in ("state", "year", "month"):
         raise typer.BadParameter("--by must be state, year or month")
     entries = list(_local(store, types, st, s, e).values())
     if not entries:
         console.print(f"No data in {store.root.resolve()} for that selection. Try: datasus fetch --help")
         return
     for ft in types:
-        mine = [v for v in entries if v["table"] == ft.code]
+        mine = [v for v in entries if v["table"] == ft.id]
         if mine:
-            _status_table(store, ft, mine, by, keyf)
+            _status_table(store, ft, mine, by)
     if by == "state":
-        console.print("[dim]Gaps = months missing between From and To for that state.[/]")
+        console.print("[dim]Gaps = months (years, for yearly tables) missing between From and To for that state.[/]")
 
 
-def _status_table(store: Store, ft: FileType, entries: list[dict], by: str, keyf) -> None:
+def _status_table(store: Store, ft: FileType, entries: list[dict], by: str) -> None:
+    # One row per file period (states counted) for --by month, or --by year on a yearly table.
+    per_period = by == "month" or (by == "year" and ft.period == "year")
+    keyf = (lambda v: v["uf"]) if by == "state" else (lambda v: v["competencia"]) if per_period \
+        else (lambda v: v["competencia"] // 100)
     groups: dict = defaultdict(list)
     for v in entries:
         groups[keyf(v)].append(v)
 
-    t = Table(title=f"Local data: {ft.code.lower()} ({ft.name})", caption=str(store.root.resolve()), show_footer=True)
-    t.add_column({"state": "State", "year": "Year", "month": "Month"}[by], footer="Total")
-    if by == "month":
+    t = Table(title=f"Local data: {tname(ft)} ({ft.name})", caption=str(store.root.resolve()), show_footer=True)
+    label = "State" if by == "state" else ("Month" if ft.period == "month" else "Year") if per_period else "Year"
+    t.add_column(label, footer="Total")
+    if per_period:
         t.add_column("States", justify="right")
     else:
-        t.add_column("Months", justify="right")
+        t.add_column(unit(ft), justify="right")
         t.add_column("From")
         t.add_column("To")
         t.add_column("Gaps", justify="right", footer="")
@@ -336,15 +416,14 @@ def _status_table(store: Store, ft: FileType, entries: list[dict], by: str, keyf
     for k in sorted(groups):
         g = groups[k]
         rows, size = f"{sum(v['rows'] for v in g):,}", human(sum(v["bytes"] for v in g))
-        if by == "month":
-            t.add_row(fmt_comp(k), str(len({v["uf"] for v in g})), rows, size)
+        if per_period:
+            t.add_row(ft.fmt(k), str(len({v["uf"] for v in g})), rows, size)
             continue
         comps = sorted({v["competencia"] for v in g})
         gaps = 0
         if by == "state":
-            expected = [c for c in catalog.months(comps[0], comps[-1])]
-            gaps = len(expected) - len(comps)
-        t.add_row(str(k), str(len(comps)), fmt_comp(comps[0]), fmt_comp(comps[-1]),
+            gaps = len(ft.periods(comps[0], comps[-1])) - len(comps)
+        t.add_row(str(k), str(len(comps)), ft.fmt(comps[0]), ft.fmt(comps[-1]),
                   str(gaps) if by == "state" else "", rows, size)
     console.print(t)
 
@@ -354,6 +433,7 @@ def _status_table(store: Store, ft: FileType, entries: list[dict], by: str, keyf
 def schema(
     ctx: typer.Context,
     table: TableOpt = None,
+    database: DatabaseOpt = None,
     legacy: Annotated[bool, typer.Option("--legacy",
         help="Show the older layout(s) instead of the current one (for pa: view pa_legacy, 1994-2007).")] = False,
 ):
@@ -361,14 +441,15 @@ def schema(
 
     Default: the 'pa' view; with --legacy, 'pa_legacy'.
     Examples:  datasus schema      datasus schema --legacy      datasus schema -T am      datasus schema -T aq      datasus schema -T ar      datasus schema -T ad      datasus schema -T atd      datasus schema -T an      datasus schema -T ps      datasus schema -T sad      datasus schema -T ab      datasus schema -T abo      datasus schema -T acf      datasus schema -T amp      datasus schema -T all
+               datasus schema -D sim
     """
-    types = _tables(table)
+    types = _tables(table, database)
     con = q.connect(_store(ctx))
     have = set(q.views(con))
     for ft in types:
         eras = ft.eras[:-1] if legacy else ft.eras[-1:]
         if not eras:
-            console.print(f"[dim]{ft.code.lower()} has only one layout; showing it.[/]")
+            console.print(f"[dim]{tname(ft)} has only one layout; showing it.[/]")
             eras = ft.eras
         for era in eras:
             if era.view in have:
@@ -376,12 +457,15 @@ def schema(
             else:
                 console.print(f"[dim]No local data for {era.view} yet; showing the documented layout.[/]")
                 cols = [(c, "") for c in era.dictionary]
+            # by upper-case name: DuckDB names are case-insensitive, and SIM's CONTADOR is
+            # 'contador' in older files
+            desc = {k.upper(): v for k, v in era.dictionary.items()}
             t = Table(title=f"View {era.view}")
             t.add_column("Column", style="bold")
             t.add_column("Type")
             t.add_column("Description")
             for name, typ in cols:
-                t.add_row(name, typ, era.dictionary.get(name, ""))
+                t.add_row(name, typ, desc.get(name.upper(), ""))
             console.print(t)
 
 
@@ -445,7 +529,7 @@ def _stream(con, sql: str, fmt: str) -> None:
 @app.command("query")
 def query_cmd(
     ctx: typer.Context,
-    sql: Annotated[Optional[str], typer.Argument(help="SQL to run. Tables: pa, pa_legacy, pa_raw, pa_legacy_raw, ufs, ... (.tables in `datasus shell` lists them).")] = None,
+    sql: Annotated[Optional[str], typer.Argument(help="SQL to run. Tables: pa, pa_legacy, pa_raw, bi, ..., sim_do, sim_do_raw, ufs, ... (.tables in `datasus shell` lists them).")] = None,
     file: Annotated[Optional[Path], typer.Option("--file", "-F", help="Read the SQL from a file.")] = None,
     output: Annotated[Optional[Path], typer.Option("--output", "-o", help="Write the full result to a file (.csv, .parquet, .json).")] = None,
     fmt: Annotated[Optional[str], typer.Option("--format", help="table (default), csv or json on screen; or force the file format.")] = None,
@@ -538,14 +622,15 @@ def remove(
     start: FromOpt = None,
     end: ToOpt = None,
     table: TableOpt = None,
+    database: DatabaseOpt = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation.")] = False,
 ):
-    """Delete local state-months of the chosen tables (nothing on DATASUS is touched).
+    """Delete local state-months (state-years for SIM) of the chosen tables (nothing on DATASUS is touched).
 
-    Examples:  datasus remove -s SP -f 2025      datasus remove -T all -f 2008 -t 2010
+    Examples:  datasus remove -s SP -f 2025      datasus remove -T all -f 2008 -t 2010      datasus remove -D sim -f 2020
     """
     store = _store(ctx)
-    types = _tables(table)
+    types = _tables(table, database)
     st = _states(states)
     s, e = _range(start, end, required=True)
     selected = _local(store, types, st, s, e)
@@ -554,7 +639,7 @@ def remove(
         console.print("Nothing stored locally matches.")
         return
     size = sum(v["bytes"] for v in selected.values())
-    console.print(f"{len(keys):,} state-months, {human(size)}.")
+    console.print(f"{len(keys):,} partitions (state-months or state-years), {human(size)}.")
     if not yes and not typer.confirm("Delete them?", default=False):
         raise typer.Abort()
     try:
@@ -563,7 +648,7 @@ def remove(
     except LockedError as ex:
         err.print(f"[red]{ex}[/]")
         raise typer.Exit(1)
-    console.print(f"Removed {len(keys):,} state-months ({human(freed)}).")
+    console.print(f"Removed {len(keys):,} partitions ({human(freed)}).")
 
 
 # ------------------------------------------------------------------- sigtap

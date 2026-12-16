@@ -18,7 +18,8 @@ uv run datasus query "SELECT SUM(PA_QTDAPR) FROM pa WHERE competencia = 202505"
 | Database | What it covers | Status |
 |---|---|---|
 | [**SIA/SUS**](databases/sia/index.md) | Outpatient care paid by SUS: consultations, exams, medicines, chemotherapy, dialysis, mental health, ... Every state, every month since Jul/1994. | Available |
-| SIH, SIM, SINASC, CNES, SINAN | Hospital admissions, deaths, births, facilities, notifiable diseases | Planned |
+| [**SIM**](databases/sim/index.md) | Deaths: every death certificate, with underlying cause, age, sex, place, by state of residence. Every year since 1996. | Available |
+| SIH, SINASC, CNES, SINAN | Hospital admissions, births, facilities, notifiable diseases | Planned |
 
 See [DATASUS databases](databases/index.md) for what each one records and how they connect.
 
@@ -30,10 +31,11 @@ See [DATASUS databases](databases/index.md) for what each one records and how th
   your first queries, in ten minutes.
 - **What do the codes mean?** — [Key concepts](concepts.md): competência, UF, CNES,
   SIGTAP, CID-10, and how the data is stored.
-- **Which table answers my question?** — [SIA overview](databases/sia/index.md#which-table-do-i-need).
+- **Which table answers my question?** — [SIA overview](databases/sia/index.md#which-table-do-i-need),
+  [SIM overview](databases/sim/index.md).
 - **Show me queries.** — [SQL cookbook](databases/sia/examples.md): spending, top
   procedures, patient travel, cancer screening, telehealth, CAPS, dialysis, ...
-- **Avoid wrong answers.** — [Pitfalls](databases/sia/data-notes.md).
+- **Avoid wrong answers.** — [SIA pitfalls](databases/sia/data-notes.md), [SIM pitfalls](databases/sim/data-notes.md).
 - **Every column.** — one page per table, e.g. [`pa`](databases/sia/pa.md).
 
 </div>

@@ -1,3 +1,4 @@
+import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
@@ -54,3 +55,34 @@ def test_bad_header(make_dbf):
     dbf.write_bytes(bytes(data))
     with pytest.raises(ValueError):
         convert.read_dbf_header(dbf)
+
+
+def _reference(raw: bytes):
+    """What the old pandas-based conversion produced for one value."""
+    s = raw.rstrip(b"\x00").decode("latin-1").strip()
+    return s or None
+
+
+def test_text_column_matches_reference():
+    rng = np.random.default_rng(0)
+    # bias towards the interesting bytes: blanks, NULs, whitespace, accents
+    alphabet = np.array([0, 9, 10, 13, 28, 32, 32, 32, 0x41, 0x30, 0x7A, 0x85, 0xA0, 0xE3, 0xC7, 0xFF], dtype=np.uint8)
+    for width in (1, 2, 7, 40):
+        field = alphabet[rng.integers(0, len(alphabet), size=(3000, width))]
+        field[:5] = 32  # some all-blank rows
+        got = convert._text_column(field).to_pylist()
+        assert got == [_reference(bytes(r)) for r in field]
+
+
+def test_text_column_slices_of_a_record_block():
+    block = np.frombuffer(b" AB  S\xe3o    12" * 2 + b"*" + b" " * 13, dtype=np.uint8).reshape(3, 14)
+    a = convert._text_column(block[:, 1:3])
+    b = convert._text_column(block[:, 3:11])
+    assert a.to_pylist() == ["AB", "AB", None]
+    assert b.to_pylist() == ["São", "São", None]
+    assert a.null_count == 1 and b.validate(full=True) is None
+
+
+def test_constant_column():
+    assert convert._constant_column("PASP2605a.dbc", 3).to_pylist() == ["PASP2605a.dbc"] * 3
+    assert convert._constant_column("x", 0).to_pylist() == []

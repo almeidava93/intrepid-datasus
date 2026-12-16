@@ -1,8 +1,14 @@
-"""What exists on the DATASUS FTP: SIA file types, their layouts ("eras"), states, files and months.
+"""What exists on the DATASUS FTP: databases, their file types, layouts ("eras"), states, files and periods.
 
-``REGISTRY`` holds one ``FileType`` per supported SIA file type (PA, BI, ...). Each file type
-has one or more ``Era``s (layouts over time); each era has its FTP folder, its local folder
-(``data/<era.key>/``) and its DuckDB views (``<era.key>`` and ``<era.key>_raw``).
+``DATABASES`` holds one ``Database`` per supported DATASUS system (SIA, SIM, ...), each with
+its ``FileType``s. ``REGISTRY`` is SIA's (PA, BI, ...), kept under that name because SIA came
+first. Each file type has one or more ``Era``s (layouts over time); each era has its FTP
+folder, its local folder (``data/<era.key>/``) and its DuckDB views (``<era.key>`` and
+``<era.key>_raw``).
+
+A file type is identified by its ``id``: the bare code for SIA (``PA``, as in stores written
+before there was more than one database) and ``<DATABASE>/<CODE>`` for the others
+(``SIM/DO``). Ids are what the manifest and partitions store.
 """
 from __future__ import annotations
 
@@ -11,14 +17,16 @@ import random
 import re
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping
 
-from . import dictionary
+from . import dictionary, dictionary_sim
 
 FTP_HOST = "ftp.datasus.gov.br"
 FTP_LEGACY_DIR = "/dissemin/publicos/SIASUS/199407_200712/Dados"  # Jul/1994 - Dec/2007
 FTP_CURRENT_DIR = "/dissemin/publicos/SIASUS/200801_/Dados"       # Jan/2008 onward
+FTP_SIM_DIR = "/dissemin/publicos/SIM/CID10/DORES"                # SIM deaths by state of residence, 1996 onward
+FTP_SIM_PRELIM_DIR = "/dissemin/publicos/SIM/PRELIM/DORES"        # SIM years not yet closed (preliminary)
 
 # IBGE code, name and region for each state.
 STATES: dict[str, tuple[str, str, str]] = {
@@ -41,14 +49,26 @@ STATES: dict[str, tuple[str, str, str]] = {
 
 @dataclass(frozen=True)
 class Era:
-    """One layout of a file type: its FTP folder, months, local table and columns."""
+    """One layout of a file type: its FTP folder, periods, local table and columns.
+
+    ``first`` and ``last`` are in the file type's period: YYYYMM for monthly types (SIA),
+    YYYY for yearly ones (SIM)."""
     key: str        # local folder (data/<key>/...) and DuckDB view name (<key>, <key>_raw)
     ftp_dir: str
-    first: int      # first competência (YYYYMM)
-    last: int       # last competência (YYYYMM), inclusive
+    first: int      # first period (YYYYMM or YYYY)
+    last: int       # last period, inclusive (999912 / 9999 = still published)
     dictionary: Mapping[str, str] = field(default_factory=dict, compare=False, repr=False)
     quantity_cols: tuple[str, ...] = ()  # cast to BIGINT in the typed view
     value_cols: tuple[str, ...] = ()     # cast to DOUBLE in the typed view
+    # Folder with files of periods DATASUS has not closed yet (SIM's PRELIM). A file there is
+    # used only while the final folder has none for that state and period.
+    prelim_dir: str | None = None
+    # Columns computed in the typed view: (name, SQL expression over the raw columns).
+    derived: tuple[tuple[str, str], ...] = field(default=(), compare=False, repr=False)
+
+    @property
+    def ftp_dirs(self) -> tuple[str, ...]:
+        return (self.ftp_dir,) + ((self.prelim_dir,) if self.prelim_dir else ())
 
     @property
     def view(self) -> str:
@@ -65,27 +85,77 @@ class RemoteFile:
     uf: str
     competencia: int
     part: str  # "" for a single file; "a", "b", ... (PA) or "1", "2", ... (BI, "_1") for split states
-    table: str = "PA"  # file type code
+    table: str = "PA"  # file type id ('PA', 'SIM/DO')
+    preliminary: bool = False  # listed in the era's prelim_dir
+
+
+PERIODS = ("month", "year")
 
 
 @dataclass(frozen=True)
 class FileType:
-    """One SIA file type (PA, BI, ATD, ...), files named ``<CODE><UF><YY><MM>[part].dbc``.
+    """One file type of a DATASUS database (SIA's PA, BI, ...; SIM's DO).
 
-    ``part`` is empty for a whole file, or a letter (``PASP2605a.dbc``) or ``_<n>``
-    (``BISP2605_1.dbc``) when DATASUS splits a large state into several files."""
-    code: str                 # 2-3 capital letters, as in the file names
+    Monthly types (SIA) have files named ``<CODE><UF><YY><MM>[part].dbc``: ``part`` is empty
+    for a whole file, or a letter (``PASP2605a.dbc``) or ``_<n>`` (``BISP2605_1.dbc``) when
+    DATASUS splits a large state into several files. Other types give their own ``pattern``:
+    a regex over the upper-cased name with groups ``uf`` and ``yyyy`` (or ``yy``), plus ``mm``
+    for monthly types and optionally ``letter``/``num`` for parts."""
+    code: str                 # capital letters, as in the file names
     name: str                 # what DATASUS calls it
     eras: tuple[Era, ...]     # oldest first, not overlapping
     parquet_ratio: float = 0.37  # Parquet size / .dbc size, for disk estimates (PA, May/2026)
+    database: str = "SIA"     # key in DATABASES
+    period: str = "month"     # 'month': one partition per state-month (competencia=YYYYMM);
+                              # 'year': one per state-year (ano=YYYY)
+    pattern: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
-        if not re.fullmatch(r"[A-Z]{2,3}", self.code):
-            raise ValueError(f"file type code must be 2-3 capital letters, got {self.code!r}")
-        # The UF is always exactly two letters right before four digits, so one code can
-        # never match another's files (AM vs AMP, AB vs ABO): the lengths would not add up.
-        object.__setattr__(self, "_re", re.compile(
-            rf"^{self.code}([A-Z]{{2}})(\d{{2}})(\d{{2}})(?:([A-Z])|_(\d{{1,2}}))?\.DBC$", re.IGNORECASE))
+        if self.period not in PERIODS:
+            raise ValueError(f"period must be one of {PERIODS}, got {self.period!r}")
+        if not re.fullmatch(r"[A-Z]{2,8}", self.database):
+            raise ValueError(f"database code must be capital letters, got {self.database!r}")
+        if self.pattern is None:
+            if not re.fullmatch(r"[A-Z]{2,3}", self.code):
+                raise ValueError(f"file type code must be 2-3 capital letters, got {self.code!r}")
+            if self.period != "month":
+                raise ValueError("a yearly file type needs its own pattern")
+            # The UF is always exactly two letters right before four digits, so one code can
+            # never match another's files (AM vs AMP, AB vs ABO): the lengths would not add up.
+            pattern = (rf"^{self.code}(?P<uf>[A-Z]{{2}})(?P<yy>\d{{2}})(?P<mm>\d{{2}})"
+                       rf"(?:(?P<letter>[A-Z])|_(?P<num>\d{{1,2}}))?\.DBC$")
+        else:
+            if not re.fullmatch(r"[A-Z][A-Z0-9]{1,7}", self.code):
+                raise ValueError(f"file type code must be capital letters or digits, got {self.code!r}")
+            pattern = self.pattern
+        object.__setattr__(self, "_re", re.compile(pattern, re.IGNORECASE))
+
+    # ---------------------------------------------------------- identity
+    @property
+    def id(self) -> str:
+        """'PA' for SIA (as stores have always written it), 'SIM/DO' for other databases."""
+        return self.code if self.database == "SIA" else f"{self.database}/{self.code}"
+
+    @property
+    def label(self) -> str:
+        """For messages: 'PA', 'SIM DO'."""
+        return self.code if self.database == "SIA" else f"{self.database} {self.code}"
+
+    # ----------------------------------------------------------- periods
+    @property
+    def period_col(self) -> str:
+        """Partition column (and folder prefix) holding the period."""
+        return "competencia" if self.period == "month" else "ano"
+
+    def span(self, start: int, end: int) -> tuple[int, int]:
+        """A YYYYMM range from the command line, in this type's period."""
+        return (start, end) if self.period == "month" else (start // 100, end // 100)
+
+    def fmt(self, value: int) -> str:
+        return f"{value // 100}-{value % 100:02d}" if self.period == "month" else str(value)
+
+    def periods(self, first: int, last: int) -> list[int]:
+        return months(first, last) if self.period == "month" else list(range(first, last + 1))
 
     @property
     def first(self) -> int:
@@ -99,32 +169,50 @@ class FileType:
     def views(self) -> list[str]:
         return [e.view for e in self.eras]
 
-    def era_for(self, comp: int) -> Era:
+    def era_for(self, value: int) -> Era:
         for era in self.eras:
-            if era.covers(comp):
+            if era.covers(value):
                 return era
-        raise ValueError(f"{self.code} has no layout for {comp}")
+        raise ValueError(f"{self.label} has no layout for {value}")
 
     def parse(self, name: str, size: int = 0) -> RemoteFile | None:
         """'PASP2605b.dbc' -> RemoteFile(uf='SP', competencia=202605, part='b', table='PA');
-        'BISP2605_2.dbc' -> part='2'."""
+        'BISP2605_2.dbc' -> part='2'; 'DOSP2022.dbc' -> competencia=2022, table='SIM/DO'."""
         m = self._re.match(name)
         if not m:
             return None
-        uf = m.group(1).upper()
-        if uf not in STATES:
+        g = m.groupdict()
+        uf = g["uf"].upper()
+        if uf not in STATES:  # also drops national files such as SIM's DOBR2022.dbc
             return None
-        yy, mm = int(m.group(2)), int(m.group(3))
-        if not 1 <= mm <= 12:
-            return None
-        year = 1900 + yy if yy >= 90 else 2000 + yy
-        part = (m.group(4) or m.group(5) or "").lower()
-        return RemoteFile(name, size, uf, year * 100 + mm, part, self.code)
+        if g.get("yyyy"):
+            year = int(g["yyyy"])
+        else:
+            yy = int(g["yy"])
+            year = 1900 + yy if yy >= 90 else 2000 + yy
+        if self.period == "month":
+            mm = int(g["mm"])
+            if not 1 <= mm <= 12:
+                return None
+            value = year * 100 + mm
+        else:
+            value = year
+        part = (g.get("letter") or g.get("num") or "").lower()
+        return RemoteFile(name, size, uf, value, part, self.id)
+
+
+@dataclass(frozen=True)
+class Database:
+    """One DATASUS information system and its file types."""
+    code: str                    # 'SIA', 'SIM': what --database takes (any case)
+    name: str
+    types: dict[str, FileType] = field(compare=False, repr=False)  # by code, in display order
+    default: tuple[str, ...] = ()  # codes used when --table is not given
 
 
 # ------------------------------------------------------------------ registry
 # One entry per SIA file type. To add one, see docs/contributing/development.md
-# ("Adding a new SIA file type").
+# ("Adding a new SIA file type"). Other databases are registered further down.
 PA = FileType("PA", "Produção Ambulatorial", (
     Era("pa_legacy", FTP_LEGACY_DIR, 199407, 200712, dictionary.PA_LEGACY,
         quantity_cols=dictionary.PA_QUANTITY_COLS, value_cols=dictionary.PA_VALUE_COLS),
@@ -198,20 +286,44 @@ AMP = FileType("AMP", "APAC Acompanhamento Multiprofissional", (  # pre-dialysis
 ), parquet_ratio=1.85)  # all 903 files: 23.0 MB Parquet / 12.4 MB .dbc (tiny files, ~14 KB each)
 
 REGISTRY: dict[str, FileType] = {ft.code: ft for ft in (PA, BI, AM, AQ, AR, AD, ATD, AN, PS, SAD, AB, ABO, ACF, AMP)}
-DEFAULT_TABLES = ("PA",)  # what the CLI uses when --table is not given
+DEFAULT_TABLES = ("PA",)  # what the CLI uses when --table is not given (SIA)
+
+# ---------------------------------------------------------------------- SIM
+# Sistema de Informações sobre Mortalidade: one file per state of residence and year.
+# DOBR<YYYY>.dbc (national) holds exactly the rows of the 27 state files, so it is not read.
+DO = FileType("DO", "Declarações de Óbito", (
+    Era("sim_do", FTP_SIM_DIR, 1996, 9999, {**dictionary_sim.DO, **dictionary_sim.DO_DERIVED_DOC}, quantity_cols=dictionary_sim.DO_QUANTITY_COLS,
+        prelim_dir=FTP_SIM_PRELIM_DIR, derived=dictionary_sim.DO_DERIVED),
+), database="SIM", period="year", pattern=r"^DO(?P<uf>[A-Z]{2})(?P<yyyy>\d{4})\.DBC$",
+   parquet_ratio=0.5)  # SP 2022: 0.47 (most of the volume); small states ~0.66
+
+SIM_REGISTRY: dict[str, FileType] = {ft.code: ft for ft in (DO,)}
+
+# --------------------------------------------------------------- databases
+DATABASES: dict[str, Database] = {db.code: db for db in (
+    Database("SIA", "Sistema de Informações Ambulatoriais do SUS", REGISTRY, DEFAULT_TABLES),
+    Database("SIM", "Sistema de Informações sobre Mortalidade", SIM_REGISTRY, ("DO",)),
+)}
+DEFAULT_DATABASES = ("SIA",)  # what the CLI uses when --database is not given
 
 
-def file_type(code: str) -> FileType:
-    return REGISTRY[code.upper()]
+def file_type(id: str) -> FileType:
+    """'PA' / 'pa' -> SIA's PA; 'SIM/DO' -> SIM's DO."""
+    db, _, code = id.rpartition("/")
+    return DATABASES[db.upper() or "SIA"].types[code.upper()]
+
+
+def all_types() -> list[FileType]:
+    return [ft for db in DATABASES.values() for ft in db.types.values()]
 
 
 def all_eras() -> list[Era]:
-    return [era for ft in REGISTRY.values() for era in ft.eras]
+    return [era for ft in all_types() for era in ft.eras]
 
 
 def parse_name(name: str, size: int = 0) -> RemoteFile | None:
     """Parse a file name of any registered type ('PASP2605b.dbc', ...); None if none matches."""
-    for ft in REGISTRY.values():
+    for ft in all_types():
         rf = ft.parse(name, size)
         if rf:
             return rf
@@ -220,15 +332,21 @@ def parse_name(name: str, size: int = 0) -> RemoteFile | None:
 
 @dataclass(frozen=True)
 class Partition:
-    """Everything DATASUS publishes for one file type, state and month (one or more files)."""
+    """Everything DATASUS publishes for one file type, state and period (one or more files).
+
+    ``competencia`` is the period in the file type's unit: YYYYMM (SIA) or YYYY (SIM)."""
     uf: str
     competencia: int
     files: tuple[RemoteFile, ...]
-    table: str = "PA"  # file type code
+    table: str = "PA"  # file type id
 
     @property
     def file_type(self) -> FileType:
-        return REGISTRY[self.table]
+        return file_type(self.table)
+
+    @property
+    def preliminary(self) -> bool:
+        return any(f.preliminary for f in self.files)
 
     @property
     def era(self) -> Era:
@@ -240,16 +358,19 @@ class Partition:
 
     @property
     def key(self) -> str:
-        """Manifest key: 'PA/SP/202605'."""
+        """Manifest key: 'PA/SP/202605', 'SIM/DO/SP/2022'."""
         return f"{self.table}/{self.uf}/{self.competencia}"
 
     @property
     def label(self) -> str:
-        """For messages: 'PA SP 2026-05'."""
-        return f"{self.table} {self.uf} {self.competencia // 100}-{self.competencia % 100:02d}"
+        """For messages: 'PA SP 2026-05', 'SIM DO SP 2022'."""
+        ft = self.file_type
+        return f"{ft.label} {self.uf} {ft.fmt(self.competencia)}" + (" (preliminary)" if self.preliminary else "")
 
     def signature(self) -> dict[str, int]:
-        return {f.name: f.size for f in self.files}
+        """What the local copy was built from. A preliminary file is keyed 'PRELIM/<name>', so
+        the partition is rebuilt when DATASUS moves it to the final folder, even unchanged."""
+        return {(f"PRELIM/{f.name}" if f.preliminary else f.name): f.size for f in self.files}
 
 
 def _part_order(f: RemoteFile) -> tuple[int, str]:
@@ -262,12 +383,14 @@ def group(files: list[RemoteFile]) -> list[Partition]:
     When the FTP holds both a whole file and split parts for the same month (BI SP/MG/RJ
     2023-05 to 2024-02 have ``BISP2305.dbc`` *and* ``BISP2305_1.dbc``, ``_2``), the parts
     are the newer, complete publication and the whole file is dropped: keeping both would
-    count every row twice."""
+    count every row twice. Likewise a final file wins over a preliminary one (SIM)."""
     by: dict[tuple[str, str, int], list[RemoteFile]] = defaultdict(list)
     for f in files:
         by[(f.table, f.uf, f.competencia)].append(f)
     out = []
     for (table, uf, comp), fs in sorted(by.items(), key=lambda kv: (kv[0][0], kv[0][2], kv[0][1])):
+        if any(not f.preliminary for f in fs):
+            fs = [f for f in fs if not f.preliminary]
         if any(f.part for f in fs):
             fs = [f for f in fs if f.part]
         out.append(Partition(uf, comp, tuple(sorted(fs, key=_part_order)), table))
@@ -308,17 +431,20 @@ def backoff(attempt: int) -> None:
 
 
 def wanted_dirs(types: list[FileType], start: int, end: int) -> dict[str, list[Era]]:
-    """FTP folders to list for these file types and months, with the eras each one serves."""
+    """FTP folders to list for these file types and months (YYYYMM), with the eras each one serves."""
     out: dict[str, list[Era]] = defaultdict(list)
     for ft in types:
+        lo, hi = ft.span(start, end)
         for era in ft.eras:
-            if era.first <= end and era.last >= start:
-                out[era.ftp_dir].append(era)
+            if era.first <= hi and era.last >= lo:
+                for d in era.ftp_dirs:
+                    out[d].append(era)
     return dict(out)
 
 
-def match_listing(names: list[tuple[str, int]], types: list[FileType], eras: list[Era]) -> list[RemoteFile]:
-    """Pick out of one folder listing the files of the given types whose month is in one of `eras`."""
+def match_listing(names: list[tuple[str, int]], types: list[FileType], eras: list[Era],
+                  preliminary: bool = False) -> list[RemoteFile]:
+    """Pick out of one folder listing the files of the given types whose period is in one of `eras`."""
     out: dict[str, RemoteFile] = {}
     for name, size in names:
         for ft in types:
@@ -326,16 +452,16 @@ def match_listing(names: list[tuple[str, int]], types: list[FileType], eras: lis
             # each folder should only hold its own era; ignore strays.
             # The FTP sometimes lists X.DBC and X.dbc: keep one.
             if rf and any(e in ft.eras and e.covers(rf.competencia) for e in eras):
-                out.setdefault(rf.name.upper(), rf)
+                out.setdefault(rf.name.upper(), replace(rf, preliminary=True) if preliminary else rf)
                 break
     return list(out.values())
 
 
 def list_remote(types: list[FileType] | None = None, start: int = 0, end: int = 999912,
                 retries: int = 5) -> list[RemoteFile]:
-    """List the files of the given file types (default: all registered) with months in range.
+    """List the files of the given file types (default: all of SIA) with months (YYYYMM) in range.
 
-    Each FTP folder holds every file type, so each needed folder is listed only once."""
+    An SIA folder holds every SIA file type, so each needed folder is listed only once."""
     types = list(REGISTRY.values()) if types is None else types
     for attempt in range(1, retries + 1):
         try:
@@ -358,34 +484,60 @@ def _list_remote(types: list[FileType], start: int, end: int) -> list[RemoteFile
             ftp.cwd(ftp_dir)
             ftp.retrlines("LIST", lines.append)
             names = [p for p in map(_parse_list_line, lines) if p]
-            out += match_listing(names, types, eras)
+            out += match_listing(names, types, eras, preliminary=any(e.prelim_dir == ftp_dir for e in eras))
     return out
 
 
 def select(partitions: list[Partition], states: set[str] | None, start: int, end: int,
            tables: set[str] | None = None) -> list[Partition]:
-    return [
-        p for p in partitions
-        if start <= p.competencia <= end and (states is None or p.uf in states)
-        and (tables is None or p.table in tables)
-    ]
+    """Partitions of the given states, months (YYYYMM; a yearly type matches by year) and type ids."""
+    out = []
+    for p in partitions:
+        lo, hi = p.file_type.span(start, end)
+        if lo <= p.competencia <= hi and (states is None or p.uf in states) and (tables is None or p.table in tables):
+            out.append(p)
+    return out
 
 
 # ---------------------------------------------------------------- arguments
-def parse_tables(value: str | None) -> list[FileType]:
-    """'pa,bi' / 'PA BI' / 'all' -> file types in registry order (None or '' -> the default, PA)."""
+def parse_databases(value: str | None) -> list[Database]:
+    """'sim' / 'sia,sim' / 'all' -> databases in registry order (None or '' -> the default, SIA)."""
     if value is None or not value.strip():
-        return [REGISTRY[c] for c in DEFAULT_TABLES]
+        return [DATABASES[c] for c in DEFAULT_DATABASES]
     if value.strip().lower() in ("all", "todos"):
-        return list(REGISTRY.values())
+        return list(DATABASES.values())
     wanted: set[str] = set()
     for tok in re.split(r"[,\s]+", value.strip()):
         if not tok:
             continue
-        if tok.upper() not in REGISTRY:
-            raise ValueError(f"unknown table {tok!r} (available: {', '.join(c.lower() for c in REGISTRY)}, or all)")
+        if tok.upper() not in DATABASES:
+            raise ValueError(f"unknown database {tok!r} (available: {', '.join(c.lower() for c in DATABASES)}, or all)")
         wanted.add(tok.upper())
-    return [ft for code, ft in REGISTRY.items() if code in wanted]
+    return [db for code, db in DATABASES.items() if code in wanted]
+
+
+def parse_tables(value: str | None, database: str | None = None) -> list[FileType]:
+    """'pa,bi' / 'PA BI' / 'all' -> file types of the chosen databases (default: SIA), in
+    registry order. None or '' -> each database's default tables (SIA: PA; SIM: DO)."""
+    dbs = parse_databases(database)
+    if value is None or not value.strip():
+        return [db.types[c] for db in dbs for c in db.default]
+    if value.strip().lower() in ("all", "todos"):
+        return [ft for db in dbs for ft in db.types.values()]
+    wanted: set[str] = set()
+    for tok in re.split(r"[,\s]+", value.strip()):
+        if not tok:
+            continue
+        found = [db.types[tok.upper()] for db in dbs if tok.upper() in db.types]
+        if not found:
+            elsewhere = [db.code for db in DATABASES.values() if db not in dbs and tok.upper() in db.types]
+            hint = f"; {tok} is a {elsewhere[0]} table: add --database {elsewhere[0].lower()}" if elsewhere else ""
+            avail = ", ".join(c.lower() for db in dbs for c in db.types)
+            raise ValueError(f"unknown table {tok!r} (available: {avail}, or all){hint}")
+        if len(found) > 1:
+            raise ValueError(f"table {tok!r} exists in {', '.join(ft.database for ft in found)}: choose one with --database")
+        wanted.add(found[0].id)
+    return [ft for db in dbs for ft in db.types.values() if ft.id in wanted]
 
 
 def parse_states(value: str | None) -> set[str] | None:

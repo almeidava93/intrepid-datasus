@@ -12,7 +12,7 @@ are published and exposes each one as SQL tables.
 |---|---|---|---|
 | **SIA/SUS** — *Sistema de Informações Ambulatoriais* | an outpatient procedure paid by SUS: consultations, exams, medicines, chemotherapy, dialysis, mental health care, ... | **Available** (all 14 file types, Jul/1994 onward) | [SIA overview](sia/index.md) |
 | SIH/SUS — *Sistema de Informações Hospitalares* | a hospital admission paid by SUS (AIH) | Planned | — |
-| SIM — *Sistema de Informações sobre Mortalidade* | a death certificate | Planned | — |
+| **SIM** — *Sistema de Informações sobre Mortalidade* | a death certificate | **Available** (deaths by state of residence, 1996 onward, plus the preliminary current year) | [SIM overview](sim/index.md) |
 | SINASC — *Sistema de Informações sobre Nascidos Vivos* | a live birth | Planned | — |
 | CNES — *Cadastro Nacional de Estabelecimentos de Saúde* | a health facility, its beds, equipment and professionals, per month | Planned | — |
 | SINAN — *Sistema de Informação de Agravos de Notificação* | a case of a notifiable disease (dengue, tuberculosis, ...) | Planned | — |
@@ -36,9 +36,9 @@ across them. They do share **codes**, which is what lets you compare and combine
 | State (`uf`) | the state whose file a row came from | partition column `uf` on every table, joins [`ufs`](../lookups/index.md#ufs) |
 | CNES code (7 digits) | a health facility | e.g. `pa.PA_CODUNI`, `apac.AP_CODUNI` |
 | SIGTAP procedure code (10 digits) | a procedure, medicine or device, since 2008 | joins [`procedimentos`](../lookups/index.md#procedimentos) |
-| ICD-10 code (no dot, `J189`) | a diagnosis or cause | joins [`cid10`](../lookups/index.md#cid10) |
+| ICD-10 code (no dot, `J189`) | a diagnosis (SIA) or a cause of death (SIM) | joins [`cid10`](../lookups/index.md#cid10) |
 | CBO code (6 digits) | a professional's occupation | joins [`ocupacoes`](../lookups/index.md#ocupacoes) |
-| Competência (`YYYYMM`) | the month a record was processed | partition column `competencia` |
+| Competência (`YYYYMM`) | the month a record was processed | partition column `competencia` (SIA); SIM has a year, `ano` |
 
 See [Key concepts](../concepts.md) for what each of these means.
 
@@ -49,7 +49,7 @@ See [Key concepts](../concepts.md) for what each of these means.
 | How many consultations, exams, chemotherapy sessions, dialysis sessions, medicines dispensed? | SIA |
 | How much SUS paid for outpatient care, and where? | SIA |
 | How many hospital admissions, for what, how long, how much? | SIH (planned) |
-| How many people died, of what? | SIM (planned) |
+| How many people died, of what, where, at what age? | SIM |
 | How many babies were born, birth weight, prenatal visits? | SINASC (planned) |
 | Which facilities exist, with which beds and equipment? | CNES (planned) |
 
