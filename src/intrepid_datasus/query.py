@@ -1,9 +1,10 @@
 """DuckDB views over the local Parquet store.
 
-Views, for every era of every file type in ``catalog.REGISTRY`` that has local data:
-    <era>       numbers cast (the era's quantity columns BIGINT, value columns DOUBLE)
+Views, for every era of every file type in ``catalog.DATABASES`` that has local data:
+    <era>       numbers cast (the era's quantity columns BIGINT, value columns DOUBLE),
+                plus the era's derived columns
     <era>_raw   everything as text, exactly as stored
-    e.g. pa (2008 onward), pa_legacy (1994-2007), pa_raw, pa_legacy_raw
+    e.g. pa (2008 onward), pa_legacy (1994-2007), pa_raw, pa_legacy_raw, sim_do, sim_do_raw
     ufs         state code, IBGE code, name and region
     procedimentos, cid10, ocupacoes, sigtap_*   SIGTAP lookups (after `datasus sigtap fetch`)
 """
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import duckdb
 
-from .catalog import STATES, all_eras
+from .catalog import STATES, all_types
 from .sigtap import SigtapStore
 from .store import Store
 
@@ -31,21 +32,24 @@ def connect(store: Store, memory_limit: str | None = None, threads: int | None =
     spill = store.root / ".duckdb_tmp"
     con.execute(f"SET temp_directory = '{_sql_path(spill)}'")
 
-    for era in all_eras():
-        d = store.era_dir(era)
-        if not d.is_dir() or next(d.glob("competencia=*/uf=*/*.parquet"), None) is None:
-            continue
-        glob = _sql_path(d) + "/competencia=*/uf=*/*.parquet"
-        con.execute(
-            f"CREATE VIEW {era.view}_raw AS SELECT * FROM read_parquet('{glob}', "
-            "hive_partitioning = true, union_by_name = true, "
-            "hive_types = {'competencia': 'INTEGER', 'uf': 'VARCHAR'})"
-        )
-        cols = {r[0] for r in con.execute(f"DESCRIBE {era.view}_raw").fetchall()}
-        casts = [f"TRY_CAST({c} AS BIGINT) AS {c}" for c in era.quantity_cols if c in cols]
-        casts += [f"TRY_CAST({c} AS DOUBLE) AS {c}" for c in era.value_cols if c in cols]
-        replace = f" REPLACE ({', '.join(casts)})" if casts else ""
-        con.execute(f"CREATE VIEW {era.view} AS SELECT *{replace} FROM {era.view}_raw")
+    for ft in all_types():
+        part = ft.period_col  # competencia (monthly) or ano (yearly)
+        for era in ft.eras:
+            d = store.era_dir(era)
+            if not d.is_dir() or next(d.glob(f"{part}=*/uf=*/*.parquet"), None) is None:
+                continue
+            glob = _sql_path(d) + f"/{part}=*/uf=*/*.parquet"
+            con.execute(
+                f"CREATE VIEW {era.view}_raw AS SELECT * FROM read_parquet('{glob}', "
+                "hive_partitioning = true, union_by_name = true, "
+                f"hive_types = {{'{part}': 'INTEGER', 'uf': 'VARCHAR'}})"
+            )
+            cols = {r[0].upper() for r in con.execute(f"DESCRIBE {era.view}_raw").fetchall()}
+            casts = [f"TRY_CAST({c} AS BIGINT) AS {c}" for c in era.quantity_cols if c.upper() in cols]
+            casts += [f"TRY_CAST({c} AS DOUBLE) AS {c}" for c in era.value_cols if c.upper() in cols]
+            replace = f" REPLACE ({', '.join(casts)})" if casts else ""
+            derived = "".join(f", {sql} AS {name}" for name, sql in era.derived)
+            con.execute(f"CREATE VIEW {era.view} AS SELECT *{replace}{derived} FROM {era.view}_raw")
 
     rows = ", ".join(f"('{uf}', '{ibge}', '{name.replace(chr(39), chr(39) * 2)}', '{reg}')"
                      for uf, (ibge, name, reg) in STATES.items())

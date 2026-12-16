@@ -5,7 +5,8 @@ SIM, SINASC, CNES, ...) or a new table is added. The aim is that a newcomer can 
 right table, understand what one row is, and write a correct query, without reading
 everything.
 
-For the code side of a new SIA file type, see [Development](development.md#adding-a-new-sia-file-type).
+For the code side, see [Development](development.md#adding-a-new-database) (a new system) and
+[Development](development.md#adding-a-new-sia-file-type) (a new SIA file type).
 
 ## Layout
 
@@ -23,6 +24,7 @@ docs/
       examples.md          SQL cookbook
       joins.md             joins between its tables, double counting, sources
       <table>.md           one page per table
+    sim/                   mortality: same files
     sih/                   (next system: same files)
   lookups/                 reference data shared by every system (ufs, SIGTAP, CID-10, CBO)
   contributing/            this page, development.md

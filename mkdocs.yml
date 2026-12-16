@@ -61,6 +61,12 @@ nav:
               - RAAS file types: databases/sia/raas.md
               - ps (Psicossocial): databases/sia/ps.md
               - sad (Atenção Domiciliar): databases/sia/sad.md
+      - SIM (mortality):
+          - Overview: databases/sim/index.md
+          - Pitfalls: databases/sim/data-notes.md
+          - SQL cookbook: databases/sim/examples.md
+          - Joins: databases/sim/joins.md
+          - sim_do (death certificates): databases/sim/do.md
   - Reference data:
       - Lookup tables: lookups/index.md
       - SIGTAP tables: lookups/sigtap.md
@@ -75,6 +81,7 @@ nav:
       - query: reference/query.md
       - sigtap: reference/sigtap.md
       - dictionary: reference/dictionary.md
+      - dictionary_sim: reference/dictionary_sim.md
 
 markdown_extensions:
   - admonition
