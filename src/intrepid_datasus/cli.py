@@ -1,6 +1,7 @@
-"""datasus — download and query DATASUS data: SIA/SUS outpatient care (the default) and SIM mortality.
+"""datasus — download and query DATASUS data: SIA/SUS outpatient care (the default),
+SIM mortality and the CNES facility register.
 
-Choose the database with --database/-D (sia, sim) and its tables with --table/-T.
+Choose the database with --database/-D (sia, sim, cnes) and its tables with --table/-T.
 """
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ ToOpt = Annotated[Optional[str], typer.Option("--to", "-t", help="Last month: YY
 TableOpt = Annotated[Optional[str], typer.Option(
     "--table", "-T",
     help="Tables of the chosen database(s): a code like 'pa', several like 'pa,bi', or 'all' "
-         "(default: pa for SIA, do for SIM). "
+         "(default: pa for SIA, do for SIM, st for CNES). "
          + " ".join(f"{db.code}: {', '.join(c.lower() for c in db.types)}." for db in catalog.DATABASES.values()),
 )]
 DatabaseOpt = Annotated[Optional[str], typer.Option(
@@ -174,6 +175,7 @@ def available(
 
     Examples:  datasus available -s SP -f 2025      datasus available -T all -s AC -f 202605
                datasus available -D sim -s SP      (SIM deaths, one file per state and year)
+               datasus available -D cnes -T all -s AC  (CNES facilities, teams, professionals)
     """
     types = _tables(table, database)
     s, e = _range(start, end, required=False)
@@ -250,6 +252,7 @@ def fetch(
                datasus fetch -T amp -s SP -f 2025  (APAC pre-dialysis kidney disease follow-up, from 2016-03)
                datasus fetch -D sim -s SP -f 2022  (SIM deaths of SP residents in 2022)
                datasus fetch -D sim -f 1996 -t 2025  (SIM, every state, 1996-2025)
+               datasus fetch -D cnes -T st,ep -f 2023  (CNES facilities and teams, every state, 2023)
     """
     store = _store(ctx)
     types = _tables(table, database)

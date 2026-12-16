@@ -19,7 +19,8 @@ uv run datasus query "SELECT SUM(PA_QTDAPR) FROM pa WHERE competencia = 202505"
 |---|---|---|
 | [**SIA/SUS**](databases/sia/index.md) | Outpatient care paid by SUS: consultations, exams, medicines, chemotherapy, dialysis, mental health, ... Every state, every month since Jul/1994. | Available |
 | [**SIM**](databases/sim/index.md) | Deaths: every death certificate, with underlying cause, age, sex, place, by state of residence. Every year since 1996. | Available |
-| SIH, SINASC, CNES, SINAN | Hospital admissions, births, facilities, notifiable diseases | Planned |
+| [**CNES**](databases/cnes/index.md) | The register of health facilities: every facility, health team and professional, as a snapshot each month since Aug/2005. | Available |
+| SIH, SINASC, SINAN | Hospital admissions, births, notifiable diseases | Planned |
 
 See [DATASUS databases](databases/index.md) for what each one records and how they connect.
 
