@@ -1,0 +1,29 @@
+i,field,ano,applicable,pct_unknown
+0,Race/colour (RACACOR),2024,1532015,1.3
+0,Race/colour (RACACOR),2025,1537397,1.3
+1,"Marital status (ESTCIV), 15+",2024,1487075,5.6
+1,"Marital status (ESTCIV), 15+",2025,1493771,5.5
+2,"Schooling (ESC2010), 15+",2024,1487075,13.3
+2,"Schooling (ESC2010), 15+",2025,1493771,12.8
+3,"Occupation (OCUP), 15+",2024,1487075,10.9
+3,"Occupation (OCUP), 15+",2025,1493771,10.0
+4,Time of death (HORAOBITO),2024,1532015,3.5
+4,Time of death (HORAOBITO),2025,1537397,3.2
+5,Medical care received (ASSISTMED),2024,1532015,36.1
+5,Medical care received (ASSISTMED),2025,1537397,36.9
+6,Autopsy (NECROPSIA),2024,1532015,31.5
+6,Autopsy (NECROPSIA),2025,1537397,32.1
+7,"Health facility (CODESTAB), hospital deaths",2024,1012164,0.0
+7,"Health facility (CODESTAB), hospital deaths",2025,1018186,0.0
+8,"Kind of violence (CIRCOBITO), external causes",2024,159534,16.3
+8,"Kind of violence (CIRCOBITO), external causes",2025,157804,18.2
+9,"Work accident (ACIDTRAB), external causes",2024,159534,73.8
+9,"Work accident (ACIDTRAB), external causes",2025,157804,73.7
+10,"Pregnancy status (TPMORTEOCO), women 10-49",2024,71237,36.6
+10,"Pregnancy status (TPMORTEOCO), women 10-49",2025,69237,37.1
+11,"Birth weight (PESO), infants",2024,30020,9.9
+11,"Birth weight (PESO), infants",2025,29950,9.7
+12,"Gestational age (GESTACAO), infants",2024,30020,11.9
+12,"Gestational age (GESTACAO), infants",2025,29950,11.2
+13,"Mother's age (IDADEMAE), infants",2024,30020,8.3
+13,"Mother's age (IDADEMAE), infants",2025,29950,8.0
