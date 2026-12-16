@@ -50,8 +50,10 @@ SELECT COUNT(*) FROM sim_do WHERE ano = 2024 AND LEFT(CAUSABAS, 3) BETWEEN 'X60'
 ```
 
 Use `LEFT(CAUSABAS, 3)` for ranges and categories, `LEFT(CAUSABAS, 1)` for chapters, and
-`LIKE 'I21%'` for one category. Joining names works for both lengths (`cid10` has `I10`
-and `I219`): 99.99% of 2024 underlying causes join.
+`LIKE 'I21%'` for one category. Joining names works for both lengths (`cid10_sim` has `I10`
+and `I219`): every underlying cause of 2024 and 2025 joins. SIGTAP's `cid10` lacks the
+codes of the ICD-10 2019 update, used from 2025 (1.6% of 2025 deaths): see
+[Joins](joins.md#causes-from-2025-cid10_sim-not-cid10).
 
 ## 4. Age, sex and municipality are coded
 

@@ -164,7 +164,7 @@ the official layouts (see [Joins](joins.md#sources)); codes were checked on the 
 | `LINHAC` | 47.7% | Part I, line c: cause leading to line b ('*'-separated ICD-10 codes). |
 | `LINHAD` | 20.2% | Part I, line d: cause leading to line c ('*'-separated ICD-10 codes). |
 | `LINHAII` | 43.4% | Part II: other significant conditions contributing to death ('*'-separated ICD-10 codes, e.g. '*K573*I709'). |
-| `CAUSABAS` | 100% | UNDERLYING CAUSE of death (ICD-10, no dot): the cause official statistics count. 3 characters when the category has no subcategory used ('I10', 'R99': ~14% of rows), else 4 ('I219'). Joins cid10.codigo (99.97% of rows; the rest are retired codes such as K85, A090). |
+| `CAUSABAS` | 100% | UNDERLYING CAUSE of death (ICD-10, no dot): the cause official statistics count. 3 characters when the category has no subcategory used ('I10', 'R99': ~14% of rows), else 4 ('I219'). Joins cid10_sim.codigo (every row of 2024 and 2025); SIGTAP's cid10 misses 1.6% of 2025 rows, coded with the ICD-10 2019 update (I489, A979). |
 | `CAUSABAS_O` | 99.9% | Underlying cause originally selected, before investigation or re-selection. From 2006. |
 | `CB_PRE` | 0% | Underlying cause selected by the automatic selector before re-selection. From 2006 (not 2011-2013); empty in recent years (2024: 0%). |
 | `ATESTADO` | 100% | Every cause on the certificate as typed by the coder: lines separated by '/', Part II after '*' (e.g. 'I219/I709 I251/I10/I119*R54'). From 2014. |
@@ -235,7 +235,7 @@ the official layouts (see [Joins](joins.md#sources)); codes were checked on the 
 
 | Column | Joins | |
 |---|---|---|
-| `CAUSABAS` (and `CAUSABAS_O`, `CB_PRE`, `CAUSAMAT`) | [`cid10.codigo`](../../lookups/index.md#cid10) | 3 or 4 characters; 99.99% join |
+| `CAUSABAS` (and `CAUSABAS_O`, `CB_PRE`, `CAUSAMAT`) | [`cid10_sim.codigo`](../../lookups/index.md#cid10_sim) | 3 or 4 characters; every `CAUSABAS` of 2024–2025 joins (SIGTAP's `cid10`: 98.4% in 2025) |
 | `uf` | [`ufs.uf`](../../lookups/index.md#ufs) | residence |
 | `mun_res`, `mun_ocor` | first 2 digits = [`ufs.ibge`](../../lookups/index.md#ufs) | |
 | `OCUP`, `OCUPMAE` | [`ocupacoes.codigo`](../../lookups/index.md#ocupacoes) | 2006 onward |

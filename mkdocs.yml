@@ -80,6 +80,7 @@ nav:
       - fetch: reference/fetch.md
       - query: reference/query.md
       - sigtap: reference/sigtap.md
+      - cid10_sim: reference/cid10_sim.md
       - dictionary: reference/dictionary.md
       - dictionary_sim: reference/dictionary_sim.md
 
