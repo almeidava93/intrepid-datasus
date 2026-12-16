@@ -8,7 +8,9 @@ Docs: [Adding a database](adding-a-database.md) explains how the documentation i
 
 Source: `src/intrepid_datasus/` — `catalog.py` (registry of databases and their file types, FTP listing, states,
 periods), `convert.py` (.dbc → Parquet), `store.py` (local layout and manifest), `fetch.py`, `query.py` (DuckDB
-views), `dictionary.py` (SIA column descriptions), `dictionary_sim.py` (SIM), `cli.py`.
+views), `dictionary.py` (SIA column descriptions), `dictionary_sim.py` (SIM), `sigtap.py`,
+`cid10_sim.py` (the bundled `data/cid10_sim.csv`; rebuild it with
+`uv run python -m intrepid_datasus.cid10_sim` when DATASUS updates its SIM tables), `cli.py`.
 
 ## How databases are modelled
 

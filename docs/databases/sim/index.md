@@ -52,7 +52,7 @@ current year as preliminary.
 | Maternal deaths | [`sim_do`](do.md) `WHERE CAUSABAS LIKE 'O%'` | 1996 → |
 | Violent deaths: homicide, suicide, traffic | [`sim_do`](do.md) `WHERE CAUSABAS BETWEEN 'V01' AND 'Y99'` | 1996 → |
 | Where people die (hospital, home) and in which facility | [`sim_do`](do.md) `LOCOCOR`, `CODESTAB` | 1996 → (`CODESTAB` 2001 →) |
-| Cause **names** | [`cid10`](../../lookups/index.md#cid10) | — |
+| Cause **names** | [`cid10_sim`](../../lookups/index.md#cid10_sim) (built in; has the 2019 codes used from 2025) | 1996 → |
 | Mortality **rates** | `sim_do` divided by population (not included yet: IBGE estimates) | — |
 
 ## Tables at a glance
