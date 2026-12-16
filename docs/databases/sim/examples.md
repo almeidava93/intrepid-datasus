@@ -50,7 +50,7 @@ aged 40–59 tripled (40,142 to 122,806), while deaths at 80 and over rose by a 
 ```sql
 SELECT LEFT(d.CAUSABAS, 3) AS cid, c.nome, COUNT(*) AS obitos,
        ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct
-FROM sim_do d LEFT JOIN cid10 c ON c.codigo = LEFT(d.CAUSABAS, 3)
+FROM sim_do d LEFT JOIN cid10_sim c ON c.codigo = LEFT(d.CAUSABAS, 3)
 WHERE d.ano = 2024
 GROUP BY ALL ORDER BY obitos DESC LIMIT 10;
 ```
@@ -87,7 +87,7 @@ external causes (violence and accidents) 10.4%.
 ```sql
 SELECT LEFT(d.CAUSABAS, 3) AS cid, c.nome,
        COUNT(*) FILTER (WHERE sexo_mf = 'M') AS homens, COUNT(*) FILTER (WHERE sexo_mf = 'F') AS mulheres
-FROM sim_do d LEFT JOIN cid10 c ON c.codigo = LEFT(d.CAUSABAS, 3)
+FROM sim_do d LEFT JOIN cid10_sim c ON c.codigo = LEFT(d.CAUSABAS, 3)
 WHERE d.ano = 2024 AND LEFT(d.CAUSABAS, 1) = 'C'
 GROUP BY ALL ORDER BY homens + mulheres DESC LIMIT 8;
 ```
@@ -184,7 +184,7 @@ the rest (`IDADE = '400'`) have no unit. Among those with a birth weight, 68% we
 
 ```sql
 SELECT LEFT(d.CAUSABAS, 3) AS cid, c.nome, COUNT(*) AS obitos
-FROM sim_do d LEFT JOIN cid10 c ON c.codigo = LEFT(d.CAUSABAS, 3)
+FROM sim_do d LEFT JOIN cid10_sim c ON c.codigo = LEFT(d.CAUSABAS, 3)
 WHERE d.ano = 2024 AND d.idade_anos = 0
 GROUP BY ALL ORDER BY obitos DESC LIMIT 8;
 ```

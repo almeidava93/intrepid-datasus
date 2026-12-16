@@ -6,6 +6,7 @@ Views, for every era of every file type in ``catalog.DATABASES`` that has local 
     <era>_raw   everything as text, exactly as stored
     e.g. pa (2008 onward), pa_legacy (1994-2007), pa_raw, pa_legacy_raw, sim_do, sim_do_raw
     ufs         state code, IBGE code, name and region
+    cid10_sim   ICD-10 with the 2019 update, as SIM codes causes of death (built in)
     procedimentos, cid10, ocupacoes, sigtap_*   SIGTAP lookups (after `datasus sigtap fetch`)
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import duckdb
 
+from . import cid10_sim
 from .catalog import STATES, all_types
 from .sigtap import SigtapStore
 from .store import Store
@@ -54,6 +56,9 @@ def connect(store: Store, memory_limit: str | None = None, threads: int | None =
     rows = ", ".join(f"('{uf}', '{ibge}', '{name.replace(chr(39), chr(39) * 2)}', '{reg}')"
                      for uf, (ibge, name, reg) in STATES.items())
     con.execute(f"CREATE TABLE ufs AS SELECT * FROM (VALUES {rows}) t(uf, ibge, nome, regiao)")
+    types = ", ".join(f"'{c}': 'VARCHAR'" for c in cid10_sim.COLUMNS)
+    con.execute(f"CREATE VIEW cid10_sim AS SELECT * FROM read_csv('{_sql_path(cid10_sim.DATA_PATH)}', "
+                f"header = true, columns = {{{types}}})")
     _sigtap_views(con, store)
     return con
 

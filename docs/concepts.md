@@ -101,7 +101,7 @@ changed, so it is safe and cheap to repeat.
 ## Reference data
 
 Codes are joined to names through lookup tables shared by all databases: `ufs`,
-`procedimentos`, `cid10`, `ocupacoes` and every SIGTAP table. See
+`procedimentos`, `cid10`, `cid10_sim` (causes of death), `ocupacoes` and every SIGTAP table. See
 [Reference data](lookups/index.md).
 
 ## Citing
