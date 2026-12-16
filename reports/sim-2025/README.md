@@ -24,14 +24,15 @@ for the general traps; this report covers what is specific to 2025.
 | Underlying cause ill-defined (R00-R99) | 4.5% | 4.3% |
 | Other unspecific underlying causes (selection, see §3) | 6.2% | 6.2% |
 | External-cause deaths of undetermined intent | 10.8% | 12.2% |
-| Cause codes not in the `cid10` lookup (SIGTAP) | 0.0% (35) | **1.6% (23,861)** |
+| Underlying cause coded with a code new in the 2019 ICD-10 update | 0.0% (28) | **1.6% (25,294)** |
+| Cause codes not in the `cid10` lookup (SIGTAP) / `cid10_sim` | 35 / 0 | **23,861** / 0 |
 | Median days from death to entry in SIM | 13 | 14 |
 
 - **2025 is a complete, closed year.** All 27 states, deaths from 1 Jan to 31 Dec, no preliminary
   flag, and a monthly profile in line with 2024 (§1).
 - **2025 uses a newer ICD-10.** Several causes now carry 4th characters that did not exist in 2024,
-  and dengue moved from A90/A91 to A97. Code-level comparisons with earlier years break, and 1.6% of
-  2025 deaths don't match the project's `cid10` lookup. Compare on the first three characters (§2).
+  and dengue moved from A90/A91 to A97. Code-level comparisons with earlier years break. Name causes
+  with `cid10_sim`, not `cid10`, and compare on the first three characters (§2).
 - **The hard checks pass; the soft fields are where data is missing.** No pregnancy causes in men, no
   birth after death, no sex-specific cancer in the wrong sex. But a third of records don't say
   whether the person received care or had an autopsy, and 37% of deaths of women aged 10-49 don't say
@@ -82,10 +83,18 @@ What this means for analysis:
 - **Never compare full codes across 2024/2025.** `CAUSABAS = 'I48'` finds 6,634 deaths in 2024 and
   none in 2025. `LEFT(CAUSABAS, 3) = 'I48'` works in both years.
 - **Dengue is A97 from 2025.** A query on A90/A91 finds zero dengue deaths in 2025.
-- **The project's `cid10` lookup (SIGTAP) predates the update.** 23,861 deaths (1.6%) in 2025 have
-  an underlying cause that is not in it, against 35 in 2024. Joining on the full code silently
-  drops their names; join on the 3-character code (`cid10.codigo = LEFT(CAUSABAS, 3)`), which matches
-  all but 132 deaths. The most common unmatched codes are in [`tables/cid10_unmatched_top.csv`](tables/cid10_unmatched_top.csv).
+- **Name causes with `cid10_sim`, not `cid10`.** The SIGTAP `cid10` lookup predates the update:
+  23,861 deaths (1.6%) in 2025 have an underlying cause that is not in it, against 35 in 2024, and a
+  join on the full code silently drops their names. The `cid10_sim` lookup, built from DATASUS's own
+  SIM tables, names every underlying cause of 2024 and 2025 (0 unmatched). It keeps discontinued
+  codes, so one join covers both years, and its `atualizacao` column marks codes that are new
+  (`nova`), renamed (`alterada`) or discontinued (`descontinuada`, with `substituida_por` naming the
+  replacement, e.g. A90 → A97). The codes that `cid10` misses are in
+  [`tables/cid10_unmatched_top.csv`](tables/cid10_unmatched_top.csv).
+- **How much of 2025 the update touches:** 25,294 deaths (1.6%) have an underlying cause that is
+  new in the update, and 49,414 (3.2%) one whose name changed (mostly A41.9, now "Sepse,
+  Septicemia não especificada", with 20,882 deaths). In 2024, 9,686 deaths used codes the update discontinues; in 2025, 114 still do
+  ([`tables/deaths_by_code_status.csv`](tables/deaths_by_code_status.csv)).
 
 ### 3. How specific is the underlying cause?
 
@@ -259,6 +268,7 @@ statistics.
 - ICD-10 ranges are compared on the first three characters of the code (`LEFT(CAUSABAS, 3)`), so
   3- and 4-character codes, and old and new codes of the same category, are counted together.
 - Ages come from the `idade_anos` column, which decodes `IDADE` (unit + quantity).
+- Cause names come from the `cid10_sim` lookup (ICD-10 with the 2019 update, from DATASUS's SIM tables).
 - "Unknown" in §4 means blank or coded 9 ("ignored").
 - "Possible duplicates" are records identical on state, dates and time of death and of birth, sex,
   race, municipalities, place, facility, underlying cause and lines a-b of the certificate. They may

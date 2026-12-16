@@ -137,14 +137,23 @@ def main() -> None:
         SELECT {C3} c3, ano, CAUSABAS, count(*) n FROM sim_do
         WHERE ano IN (2024, 2025) AND {C3} IN ('A09','A90','A91','A97','C80','I48','K35','L89','R57')
         GROUP BY ALL ORDER BY c3, ano, CAUSABAS""")
+    # cid10 (SIGTAP) predates the update; cid10_sim (DATASUS's SIM tables) has it.
     q(con, "cid10_unmatched", """
-        SELECT d.ano, count(*) deaths, count(*) FILTER (c.codigo IS NULL) unmatched,
-               round(100.0 * count(*) FILTER (c.codigo IS NULL) / count(*), 2) pct_unmatched
-        FROM sim_do d LEFT JOIN cid10 c ON c.codigo = d.CAUSABAS
+        SELECT d.ano, count(*) deaths,
+               count(*) FILTER (c.codigo IS NULL) not_in_cid10,
+               round(100.0 * count(*) FILTER (c.codigo IS NULL) / count(*), 2) pct_not_in_cid10,
+               count(*) FILTER (s.codigo IS NULL) not_in_cid10_sim
+        FROM sim_do d LEFT JOIN cid10 c ON c.codigo = d.CAUSABAS LEFT JOIN cid10_sim s ON s.codigo = d.CAUSABAS
         WHERE ano IN (2024, 2025) GROUP BY 1 ORDER BY 1""")
     q(con, "cid10_unmatched_top", """
-        SELECT d.CAUSABAS, count(*) n FROM sim_do d LEFT JOIN cid10 c ON c.codigo = d.CAUSABAS
-        WHERE ano = 2025 AND c.codigo IS NULL GROUP BY 1 ORDER BY n DESC LIMIT 20""")
+        SELECT d.CAUSABAS, s.nome, s.atualizacao, count(*) n
+        FROM sim_do d LEFT JOIN cid10 c ON c.codigo = d.CAUSABAS LEFT JOIN cid10_sim s ON s.codigo = d.CAUSABAS
+        WHERE ano = 2025 AND c.codigo IS NULL GROUP BY ALL ORDER BY n DESC LIMIT 20""")
+    q(con, "deaths_by_code_status", """
+        WITH t AS (SELECT d.ano, coalesce(s.atualizacao, 'unchanged') status, count(*) deaths
+                   FROM sim_do d JOIN cid10_sim s ON s.codigo = d.CAUSABAS
+                   WHERE ano IN (2024, 2025) GROUP BY 1, 2)
+        SELECT *, round(100.0 * deaths / sum(deaths) OVER (PARTITION BY ano), 2) pct FROM t ORDER BY 1, 2""")
 
     groups = [("A09", "A09 diarrhoea/\ngastroenteritis"), ("C80", "C80 cancer,\nunknown site"),
               ("I48", "I48 atrial\nfibrillation"), ("L89", "L89 pressure\nulcer"), ("DEN", "Dengue\nA90, A91 / A97")]
@@ -214,7 +223,7 @@ def main() -> None:
         SELECT uf, count(*) deaths,
                round(100.0 * count(*) FILTER (LEFT(CAUSABAS,1) = 'R') / count(*), 1) pct_ill_defined,
                round(100.0 * count(*) FILTER ({UNSPECIFIC} AND LEFT(CAUSABAS,1) <> 'R') / count(*), 1) pct_unspecific
-        FROM sim_do WHERE ano = 2025 GROUP BY 1 ORDER BY pct_ill_defined + pct_unspecific DESC""")
+        FROM sim_do WHERE ano = 2025 GROUP BY 1 ORDER BY pct_ill_defined + pct_unspecific DESC, uf""")
     nat = q(con, "cause_quality_national", f"""
         SELECT ano, round(100.0 * count(*) FILTER (LEFT(CAUSABAS,1) = 'R') / count(*), 1) pct_ill_defined,
                round(100.0 * count(*) FILTER ({UNSPECIFIC} AND LEFT(CAUSABAS,1) <> 'R') / count(*), 1) pct_unspecific,
@@ -243,7 +252,7 @@ def main() -> None:
         SELECT uf, count(*) FILTER ({EXTERNAL}) external,
                count(*) FILTER ({C3} BETWEEN 'Y10' AND 'Y34') undetermined,
                round(100.0 * count(*) FILTER ({C3} BETWEEN 'Y10' AND 'Y34') / count(*) FILTER ({EXTERNAL}), 1) pct
-        FROM sim_do WHERE ano = 2025 GROUP BY 1 ORDER BY pct DESC""")
+        FROM sim_do WHERE ano = 2025 GROUP BY 1 ORDER BY pct DESC, uf""")
     q(con, "undetermined_intent_national", f"""
         SELECT ano, count(*) FILTER ({EXTERNAL}) external,
                count(*) FILTER ({C3} BETWEEN 'Y10' AND 'Y34') undetermined,
@@ -300,7 +309,7 @@ def main() -> None:
     rows = q(con, "registration_delay_by_state", """
         SELECT uf, median(date_diff('day', data_obito, TRY_STRPTIME(DTCADASTRO, '%d%m%Y')::DATE)) median_days,
                quantile_cont(date_diff('day', data_obito, TRY_STRPTIME(DTCADASTRO, '%d%m%Y')::DATE), 0.9) p90_days
-        FROM sim_do WHERE ano = 2025 GROUP BY 1 ORDER BY median_days DESC""")
+        FROM sim_do WHERE ano = 2025 GROUP BY 1 ORDER BY median_days DESC, uf""")
     q(con, "registration_delay_national", """
         SELECT ano, quantile_cont(date_diff('day', data_obito, TRY_STRPTIME(DTCADASTRO, '%d%m%Y')::DATE), [0.5, 0.9]) dtcadastro,
                quantile_cont(date_diff('day', data_obito, TRY_STRPTIME(DTRECEBIM, '%d%m%Y')::DATE), [0.5, 0.9]) dtrecebim,
@@ -316,7 +325,7 @@ def main() -> None:
     rows = q(con, "leading_causes_2025", """
         WITH t AS (SELECT LEFT(CAUSABAS, 3) c3, count(*) n FROM sim_do WHERE ano = 2025 GROUP BY 1)
         SELECT t.c3, coalesce(c.nome, '?') nome, n, round(100.0 * n / sum(n) OVER (), 1) pct
-        FROM t LEFT JOIN cid10 c ON c.codigo = t.c3 ORDER BY n DESC LIMIT 15""")
+        FROM t LEFT JOIN cid10_sim c ON c.codigo = t.c3 ORDER BY n DESC LIMIT 15""")
     fig, ax = plt.subplots(figsize=(8, 7))
     labels = ["\n".join(textwrap.wrap(f"{r[0]} {r[1]}", 52)) for r in rows]
     hbar(ax, labels, [r[2] for r in rows], fmt="{:,.0f}", highlight=[lab for lab in labels if lab.startswith("R")])
