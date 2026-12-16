@@ -13,6 +13,8 @@ PAGE = """<html><body>
 <select name="j_idt76" multiple="multiple"><option value="202402">FEV/2024</option><option value="202401">JAN/2024</option></select>
 <select name="j_idt89" multiple="multiple"><option value="eq-esf">Eq. de Sa&uacute;de da Fam&iacute;lia</option></select>
 <select id="sexo" name="sexo" multiple="multiple"><option value="0">Masculino</option><option value="1">Feminino</option></select>
+<select id="selectLinha" name="selectLinha"><option value="CO_SEXO">Sexo</option><option value="NU_COMPETENCIA">Compet&ecirc;ncia</option></select>
+<select id="tpProducao" name="tpProducao"><option value="" selected="selected">Selecione</option><option value="4">Atendimento Individual</option><option value="8">Visita Domiciliar</option></select>
 <label for="cid-F32-1"> <input type="checkbox" onclick="addCid('F32-1')" id="cid-F32-1" name="cid-F32-1" /> CID (F32) Episódios Depressivos
 </label>
 <label for="cid-P76-4"> <input type="checkbox" onclick="addCid('P76-4')" id="cid-P76-4" name="cid-P76-4" /> CIAP (P76) Perturbações Depressivas
@@ -298,3 +300,131 @@ def test_fetch_parallel_skips_cached_and_keeps_done_parts_on_failure(tmp_path):
 def test_fetch_workers_limit():
     with pytest.raises(ValueError, match="between 1 and 8"):
         sisab.fetch(_year_query(), client=FakeClient(), workers=9)
+
+
+# ------------------------------------------------------------ answer checks
+def _answer(summary, header="Uf;Ibge;Municipio;JAN/2024;", rows=("SP;355030;SÃO PAULO;10;",)):
+    return ("Secretaria de Atenção Primária à Saúde - SAPS/MS\nDados sujeitos à alteração\n"
+            "---Descrição dos Filtros Utilizados---\n" + "\n".join(summary) + "\n\n\n"
+            + header + "\n" + "\n".join(rows) + "\n\n\nFonte: SISAB;\n")
+
+
+def _q(**kw):
+    base = dict(months=[202401], row="municipio", col="competencia", producao="atendimento-individual")
+    return sisab.Query(**{**base, **kw})
+
+
+GOOD = ["Competência: JAN/2024.", "Tipo de Produção: Atendimento Individual."]
+
+
+def test_check_answer_accepts_matching_answer(form):
+    c = sisab.check_answer(_q(), _answer(GOOD), form)
+    assert c.ok and not c.warnings, c
+
+
+@pytest.mark.parametrize("summary, header, msg", [
+    (["Competência: FEV/2024.", GOOD[1]], "Uf;Ibge;Municipio;FEV/2024;", "months: asked 202401"),
+    ([GOOD[0], "Tipo de Produção: Visita Domiciliar."], None, "production type"),
+    ([*GOOD, "Estado: AC."], None, "did not ask for: Estado: AC"),
+    ([GOOD[1]], None, "no 'Competência' line"),
+    (GOOD, "Uf;Ibge;Municipio;FEV/2024;", "columns are not the months"),
+    (GOOD, ("Estado;JAN/2024;", ("SÃO PAULO;10;",)), "rows: expected columns Uf, Ibge, Municipio"),
+    (GOOD, ("Estado;JAN/2024;", ("SP;355030;SÃO PAULO;10;",)), "table is malformed"),
+])
+def test_check_answer_problems(form, summary, header, msg):
+    header, rows = header if isinstance(header, tuple) else (header, ("SP;355030;SÃO PAULO;10;",))
+    c = sisab.check_answer(_q(), _answer(summary, header or "Uf;Ibge;Municipio;JAN/2024;", rows), form)
+    assert any(msg in p for p in c.problems), c.problems
+
+
+def test_check_answer_age_cid_and_places(form):
+    q = _q(age=(10, 19), cids=["F32", "ciap:P76"], geo="uf", places=["SP"])
+    summary = [*GOOD, "Estado: SP.", "CIAP/CID: CID (F32) Episódios Depressivos, CIAP (P76) Perturbações Depressivas.",
+               "Faixa Etária: De 10 até 19 ano."]
+    assert sisab.check_answer(q, _answer(summary), form).ok
+    wrong = [s.replace("De 10 até 19", "De 0 até 4").replace("(F32)", "(F33)").replace("Estado: SP", "Estado: RJ")
+             for s in summary]
+    problems = " ".join(sisab.check_answer(q, _answer(wrong), form).problems)
+    assert "age: asked" in problems and "CID/CIAP" in problems and "places" in problems
+    rows_rj = sisab.check_answer(q, _answer(summary, rows=("RJ;330455;RIO;3;",)), form)
+    assert any("states not asked for: RJ" in p for p in rows_rj.problems)
+
+
+def test_check_answer_filters_strict_on_values_lenient_on_spelling(form):
+    q = _q(col="sexo")  # form_data fills sexo with all its values
+    header = "Uf;Ibge;Municipio;Masculino;Feminino;"
+    row = ("SP;355030;SÃO PAULO;1;2;",)
+    ok = sisab.check_answer(q, _answer([*GOOD, "Sexo: Masculino, Feminino."], header, row), form)
+    assert ok.ok and not ok.warnings
+    respelled = sisab.check_answer(q, _answer([*GOOD, "Sexo: Masc., Fem."], header, row), form)
+    assert respelled.ok and any("labels differ" in w for w in respelled.warnings)
+    missing = sisab.check_answer(q, _answer([*GOOD, "Sexo: Masculino."], header, row), form)
+    assert any("asked 2 value(s)" in p for p in missing.problems)
+    absent = sisab.check_answer(q, _answer(GOOD, header, row), form)
+    assert any("does not mention it" in p for p in absent.problems)
+
+
+def _client_answering(form, text):
+    c = sisab.Client(retries=2)
+    c.open = lambda: setattr(c, "form", sisab.parse_form(PAGE)) or c.form
+    c.set_geography = lambda q: None
+    c._request = lambda url, data=None, headers=None: (
+        text.encode("latin-1"), {"content-disposition": 'attachment; filename="x.csv"'})
+    return c
+
+
+def test_export_refuses_mismatched_answer_and_nothing_is_cached(form, tmp_path, monkeypatch):
+    monkeypatch.setattr(sisab.time, "sleep", lambda s: None)
+    cache = sisab.Cache(tmp_path)
+    bad = _client_answering(form, _answer(["Competência: FEV/2024.", GOOD[1]], "Uf;Ibge;Municipio;FEV/2024;"))
+    with pytest.raises(sisab.SisabError, match="does not match the query"):
+        sisab.fetch(_q(), cache=cache, client=bad)
+    assert not list(tmp_path.rglob("*.csv"))
+    good = _client_answering(form, _answer(GOOD))
+    assert len(sisab.fetch(_q(), cache=cache, client=good)) == 1 and len(list(tmp_path.rglob("*.csv"))) == 1
+
+
+def test_verify_cache_finds_wrong_and_misfiled_answers(form, tmp_path):
+    cache = sisab.Cache(tmp_path)
+    jan, feb = _q(), _q(months=[202402])
+    cache.put(jan, _answer(GOOD).encode("latin-1"))
+    cache.put(feb, _answer(GOOD).encode("latin-1"))  # January's answer stored for February
+    other = _q(months=[202403])
+    cache.put(other, _answer(["Competência: MAR/2024.", GOOD[1]], "Uf;Ibge;Municipio;MAR/2024;").encode("latin-1"))
+    cache.path(other).rename(cache.dir / "0000000000000000.csv")
+    cache.path(other).with_suffix(".json").rename(cache.dir / "0000000000000000.json")
+    results = {p.stem: c for p, q, c in sisab.verify_cache(cache, form)}
+    assert results[jan.key()].ok
+    assert any("months" in p for p in results[feb.key()].problems)
+    assert any("query's key is" in p for p in results["0000000000000000"].problems)
+
+
+def test_cli_verify_and_delete(form, tmp_path, monkeypatch):
+    import intrepid_datasus.cli as cli
+
+    monkeypatch.setattr(cli, "_sisab_form", lambda: sisab.parse_form(PAGE))
+    cache = sisab.Cache(tmp_path)
+    cache.put(_q(), _answer(GOOD).encode("latin-1"))
+    cache.put(_q(months=[202402]), _answer(GOOD).encode("latin-1"))
+    r = CliRunner().invoke(app, ["-d", str(tmp_path), "sisab", "verify"])
+    assert r.exit_code == 1 and "1 OK, 1 wrong" in r.output
+    r = CliRunner().invoke(app, ["-d", str(tmp_path), "sisab", "verify", "--delete"])
+    assert "Deleted 1" in r.output and cache.get(_q(months=[202402])) is None and cache.get(_q()) is not None
+    assert CliRunner().invoke(app, ["-d", str(tmp_path), "sisab", "verify"]).exit_code == 0
+
+
+def test_page_without_form_is_retried_not_fatal(form, monkeypatch):
+    """Under load the site sends error pages instead of the form: retry in a new session."""
+    monkeypatch.setattr(sisab.time, "sleep", lambda s: None)
+    pages = iter([b"<html>Erro: servidor ocupado</html>", PAGE.encode()])
+    answer = _answer(GOOD).encode("latin-1")
+    c = sisab.Client(retries=3)
+    c.set_geography = lambda q: None
+    c._request = lambda url, data=None, headers=None: (
+        (next(pages), {}) if data is None else (answer, {"content-disposition": "attachment"}))
+    assert c.export(_q()) == answer  # first page was an error page, second worked
+
+    c = sisab.Client(retries=2)
+    c._request = lambda url, data=None, headers=None: (b"<html>Erro</html>", {})
+    with pytest.raises(sisab.SisabError, match="Gave up after 2 attempts: Report form not found"):
+        c.export(_q())

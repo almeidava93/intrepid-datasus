@@ -259,6 +259,10 @@ def parse_csv(text: str) -> Report:
     if not rows:
         raise SisabError("The CSV has no table." + (f" Filters: {'; '.join(filters)}" if filters else ""))
     header, data = rows[0], rows[1:]
+    ragged = [r for r in data if len(r) != len(header)]
+    if ragged:
+        raise SisabError(f"The CSV's table is malformed: {len(header)} columns in the header, "
+                         f"a row with {len(ragged[0])}.")
     # label columns (Uf, Ibge, Municipio, Cod Região de Saúde, ...): everything up to the
     # last column holding text; the counts after it are always numbers
     n_label = 1
@@ -394,6 +398,7 @@ class Client:
         self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self.form: Form | None = None
+        self.warnings: list[str] = []  # label differences seen by check_answer (answers still accepted)
 
     def _request(self, url: str, data: list[tuple[str, str]] | None = None,
                  headers: dict[str, str] | None = None) -> tuple[bytes, dict[str, str]]:
@@ -403,8 +408,13 @@ class Client:
             return r.read(), {k.lower(): v for k, v in r.headers.items()}
 
     def open(self) -> Form:
+        """Load the report page. A page without the form counts as temporary: under load the
+        site sends error pages, so callers retry it like a dropped connection."""
         raw, _ = self._request(BASE + PAGE)
-        self.form = parse_form(raw.decode("utf-8", errors="replace"))
+        try:
+            self.form = parse_form(raw.decode("utf-8", errors="replace"))
+        except SisabError as ex:
+            raise _Retry(f"{ex} (or the site is busy and sent an error page)") from ex
         return self.form
 
     def _ajax(self, source: str, data: list[tuple[str, str]]) -> str:
@@ -446,6 +456,11 @@ class Client:
                                                  (self.form.export[fmt], self.form.export[fmt])]
                 raw, headers = self._request(BASE + self.form.action, data)
                 if "attachment" in headers.get("content-disposition", ""):
+                    if fmt == "csv":
+                        check = check_answer(q, raw.decode("latin-1"), self.form)
+                        self.warnings += check.warnings
+                        if check.problems:
+                            raise _Mismatch("; ".join(check.problems))
                     return raw
                 msg = _page_errors(raw.decode("utf-8", errors="replace"))
                 if msg:
@@ -453,10 +468,13 @@ class Client:
                 raise _Retry("The site answered with a page instead of a file (session expired?).")
             except (SisabError, ValueError):
                 raise
-            except Exception as ex:  # network errors, timeouts, expired views
+            except Exception as ex:  # network errors, timeouts, expired views, answers that don't match
                 last = ex
                 if attempt < self.retries:
                     time.sleep(min(60, 5 * 2 ** (attempt - 1)))
+        if isinstance(last, _Mismatch):
+            raise SisabError(f"The site's answer does not match the query (tried {self.retries} times, "
+                             f"nothing cached): {last}")
         raise SisabError(f"Gave up after {self.retries} attempts: {last}")
 
     def report(self, q: Query) -> Report:
@@ -467,9 +485,199 @@ class _Retry(Exception):
     pass
 
 
+class _Mismatch(_Retry):
+    """The CSV's own filter summary disagrees with the query: retried in a new session."""
+
+
 def _page_errors(page: str) -> str:
     msgs = re.findall(r'class="alert alert-danger">(.*?)</div>', page, re.S)
     return " ".join(_clean(re.sub(r"<[^>]+>", " ", m)) for m in msgs).strip()
+
+
+# ----------------------------------------------------------------- answer checks
+@dataclass
+class Check:
+    """What ``check_answer`` found: ``problems`` make an answer wrong (it is not cached);
+    ``warnings`` are spelling differences in filter labels (the answer is kept)."""
+
+    problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+PRODUCTION_LABELS = {"4": "Atendimento Individual", "5": "Atendimento Odontológico",
+                     "7": "Procedimento", "8": "Visita Domiciliar"}
+_GEO_LINES = {"uf": "Estado", "regiao": "Região", "municipio": "Município", "regiao-saude": "Região de Saúde"}
+_ROW_LABELS = {"municipio": ["Uf", "Ibge", "Municipio"], "uf": ["Estado"]}
+
+
+def _key(s: str) -> str:
+    """Compare labels ignoring accents, case, spaces and punctuation."""
+    return _snake(s).replace("_", "")
+
+
+def _summary(rep: Report) -> dict[str, str]:
+    """The site's filter lines, 'Competência: JAN/2024, FEV/2024.' -> {'Competência': 'JAN/2024, FEV/2024'}."""
+    out = {}
+    for line in rep.filters:
+        name, _, rest = line.partition(":")
+        out[re.sub(r"\s+", " ", name).strip()] = re.sub(r"\s+", " ", rest).strip().rstrip(".").strip()
+    return out
+
+
+def _same(line: str, labels: list[str]) -> bool:
+    """Do the line's values equal the labels (any order; labels may contain commas)?"""
+    got = _key(line)
+    keys = [_key(l) for l in labels]
+    return all(k in got for k in keys) and len(got) == sum(len(k) for k in keys)
+
+
+def check_answer(q: Query, text: str, form: Form) -> Check:
+    """Does a CSV answer what ``q`` asked? Uses the filter summary the site writes above the table.
+
+    Strict (a problem): months, production type, age band, CID/SIGTAP codes, places,
+    each multi-select filter being present with the right number of values, any
+    filter line the query did not ask for (a selection left over in the session),
+    and the table's row and column labels. Lenient (a warning): a filter whose
+    values are all there but spelled differently from the form's labels.
+    """
+    c = Check()
+    try:
+        rep = parse_csv(text)
+    except SisabError as ex:
+        c.problems.append(str(ex))
+        return c
+    lines = _summary(rep)
+    claimed: set[str] = set()
+
+    def take(name: str) -> str | None:
+        claimed.add(name)
+        if name not in lines:
+            c.problems.append(f"the site's summary has no '{name}' line")
+            return None
+        return lines[name]
+
+    months = take("Competência")
+    if months is not None and sorted(_key(v) for v in months.split(",")) != sorted(
+            _key(_comp_label(m)) for m in q.months):
+        c.problems.append(f"months: asked {', '.join(map(str, sorted(q.months)))}, site answered {months}")
+
+    types = dict(form.selects.get("tpProducao", [])) or PRODUCTION_LABELS
+    code = PRODUCTION_TYPES.get(q.producao, "")
+    want_types = [types.get(code, PRODUCTION_LABELS.get(code, code))] if code else (
+        [types.get(k, v) for k, v in PRODUCTION_LABELS.items()] if "tipo-producao" in (q.row, q.col) else [])
+    if want_types:
+        got = take("Tipo de Produção")
+        if got is not None and not _same(got, want_types):
+            c.problems.append(f"production type: asked {', '.join(want_types)}, site answered {got}")
+
+    if q.age:
+        got = take("Faixa Etária")
+        want = f"De {q.age[0]} até {q.age[1]} {q.age_unit}"
+        if got is not None and _key(got) != _key(want):
+            c.problems.append(f"age: asked {want}, site answered {got}")
+
+    if q.cids:
+        got = take("CIAP/CID")
+        if got is not None and sorted(re.findall(r"\((\w+)\)", got)) != sorted(cid_key(x)[:-2] for x in q.cids):
+            c.problems.append(f"CID/CIAP: asked {', '.join(q.cids)}, site answered {got}")
+    if q.sigtap:
+        name = next((n for n in lines if "sigtap" in _key(n)), "SIGTAP")
+        got = take(name)
+        if got is not None and not all(s in got for s in q.sigtap):
+            c.problems.append(f"SIGTAP: asked {', '.join(q.sigtap)}, site answered {got}")
+
+    if q.geo in ("uf", "regiao"):
+        got = take(_GEO_LINES[q.geo])
+        if got is not None and sorted(_key(v) for v in got.split(",")) != sorted(_key(p) for p in q.places):
+            c.problems.append(f"places: asked {', '.join(q.places)}, site answered {got}")
+    elif q.geo in ("municipio", "regiao-saude"):
+        got = take(_GEO_LINES[q.geo])
+        if got is not None and len(got.split(",")) != len(q.places):
+            c.problems.append(f"places: asked {len(q.places)}, site answered {got}")
+
+    # multi-select filters, the row/column ones filled in by form_data included
+    names = dict(form.selects.get("selectLinha", []))
+    fields: dict[str, list[str]] = {}
+    for k, v in q.form_data(form):
+        fields.setdefault(k, []).append(v)
+    for alias, fname in FILTERS.items():
+        field_name = form.field_name(fname)
+        if field_name not in fields:
+            continue
+        labels_by_value = dict(form.selects.get(field_name, []))
+        want = [labels_by_value.get(v, v) for v in fields[field_name]]
+        dim = DIM_BY_ALIAS[alias]
+        prefix = names.get(dim.value, dim.label)
+        line = next((n for n in lines if n not in claimed and _same(lines[n], want)), None)
+        if line is None and prefix in lines and prefix not in claimed:
+            line = prefix
+            n_got = len(lines[prefix].split(","))
+            if n_got == len(want):
+                c.warnings.append(f"{prefix}: labels differ from the form's ({lines[prefix]} vs {', '.join(want)})")
+            else:
+                c.problems.append(f"{prefix}: asked {len(want)} value(s) ({', '.join(want)}), "
+                                  f"site answered {lines[prefix]}")
+        if line is None:
+            c.problems.append(f"{prefix}: asked {', '.join(want)}, the site's summary does not mention it")
+        else:
+            claimed.add(line)
+
+    extra = [f"{n}: {lines[n]}" for n in lines if n not in claimed]
+    if extra:
+        c.problems.append("the site applied filters the query did not ask for: " + "; ".join(extra))
+
+    # the table: row labels, and columns that are values of the column dimension
+    want_labels = _ROW_LABELS.get(q.row)
+    if want_labels and rep.label_columns != want_labels:
+        c.problems.append(f"rows: expected columns {', '.join(want_labels)}, got {', '.join(rep.label_columns)}")
+    cols = [col for col in rep.table.columns if col not in rep.label_columns]
+    if q.col == "competencia":
+        if sorted(label_to_comp(col) or 0 for col in cols) != sorted(q.months):
+            c.problems.append(f"columns are not the months asked: {', '.join(cols)}")
+    elif q.col == "tipo-producao":
+        if not {_key(col) for col in cols} <= {_key(t) for t in want_types}:
+            c.problems.append(f"columns are not production types: {', '.join(cols)}")
+    elif q.col in FILTERS:
+        field_name = form.field_name(FILTERS[q.col])
+        allowed = {_key(l) for _, l in form.selects.get(field_name, [])}
+        odd = [col for col in cols if _key(col) not in allowed]
+        if allowed and odd:
+            c.warnings.append(f"columns not among the form's {q.col} labels: {', '.join(odd)}")
+    if q.row == "municipio" and q.geo in ("uf", "municipio") and "Uf" in rep.table:
+        states = set(rep.table["Uf"])
+        want_states = set(q.places) if q.geo == "uf" else {
+            uf for uf, code in UF_CODES.items() if code in {p[:2] for p in q.places}}
+        if not states <= want_states:
+            c.problems.append(f"rows from states not asked for: {', '.join(sorted(states - want_states))}")
+    return c
+
+
+def verify_cache(cache: "Cache", form: Form) -> list[tuple[Path, Query | None, Check]]:
+    """Check every cached answer against the query stored with it (see ``check_answer``)."""
+    out = []
+    for meta in sorted(cache.dir.glob("*.json")):
+        csv_path = meta.with_suffix(".csv")
+        if not csv_path.exists():
+            continue
+        try:
+            d = json.loads(meta.read_text(encoding="utf-8"))
+            d["age"] = tuple(d["age"]) if d.get("age") else None
+            q = Query(**d)
+        except Exception as ex:
+            out.append((csv_path, None, Check(problems=[f"unreadable query file: {ex}"])))
+            continue
+        c = Check()
+        if q.key() != meta.stem:
+            c.problems.append(f"stored under {meta.stem} but the query's key is {q.key()}")
+        got = check_answer(q, csv_path.read_bytes().decode("latin-1"), form)
+        c.problems += got.problems
+        c.warnings += got.warnings
+        out.append((csv_path, q, c))
+    return out
 
 
 # ----------------------------------------------------------------- batch fetch
@@ -524,6 +732,11 @@ class Cache:
         p = self.path(q)
         return p.read_bytes() if p.exists() else None
 
+    def remove(self, csv_path: Path) -> None:
+        """Delete a cached answer and its query file, so the next fetch asks the site again."""
+        csv_path.unlink(missing_ok=True)
+        csv_path.with_suffix(".json").unlink(missing_ok=True)
+
     def put(self, q: Query, raw: bytes) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         tmp = self.path(q).with_suffix(".tmp")
@@ -532,7 +745,7 @@ class Cache:
         self.path(q).with_suffix(".json").write_text(json.dumps(asdict(q), ensure_ascii=False, indent=1))
 
 
-MAX_WORKERS = 8  # a public server: 16 at once worked, 32 got an error back; stay well below
+MAX_WORKERS = 8  # a public server: a burst of 16 worked, but sustained 16 made it drop connections
 
 
 def fetch(q: Query, cache: Cache | None = None, client: Client | None = None, by_month: bool = True,

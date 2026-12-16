@@ -60,7 +60,7 @@ one used by SIA and SIM.
 | `--whole` | One request for the whole period instead of one per month. |
 | `-o FILE` | Save as `.csv` or `.parquet`. Without it, the first rows are printed. |
 | `--refresh` | Ask the site again even for cached months. |
-| `-w`, `--workers` | Requests sent at once, each in its own session (1–8, default 1). In a test, 8 workers fetched 8 months in 33 s, against about 26 s per month one at a time; at 32 at once the site started returning errors. The site is public: keep it modest. |
+| `-w`, `--workers` | Requests sent at once, each in its own session (1–8, default 1). In a test, 8 workers fetched 8 months in 33 s, against about 26 s per month one at a time. A short burst of 16 also worked, but a long download at 16 made the site drop connections, and 32 at once got errors back. The site is public: keep it modest. |
 | `--timeout` | Seconds to wait with no answer before retrying (default 180; each request is tried 4 times). Raise it for heavy queries. |
 
 ## Pitfalls
@@ -106,6 +106,31 @@ The reason gives the month's count, the change and the municipality's median mon
 `jump` often marks the recovery after a broken month: compare both months with the
 median to see which one is off. The first month in the file has no previous month, so
 fetch one extra month before the period you study.
+
+## Checking answers
+
+Every CSV the site sends starts with its own summary of the filters it applied
+(months, production type, team, professional category, sex, place, age band, CID
+codes, places). Before an answer is cached, `fetch` compares that summary, and the
+table's rows and columns, with what the query asked for:
+
+- **Refused** (asked again in a new session, then reported; nothing is cached): a
+  different month, production type, age band, CID code or place; a filter value
+  missing or added; a filter line the query did not ask for (a selection left over in
+  the server's session); rows or columns that don't fit the query.
+- **Accepted with a warning**: a filter whose values are all there but spelled
+  differently from the form's labels, so a reworded label does not stop downloads.
+
+`datasus sisab verify` runs the same check over everything already cached
+(`--delete` removes the answers that fail, so the next fetch replaces them):
+
+```bash
+uv run datasus sisab verify
+```
+
+```text
+421 cached answers: 421 OK, 0 wrong.
+```
 
 ## How it works
 

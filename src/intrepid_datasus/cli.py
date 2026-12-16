@@ -776,7 +776,16 @@ def _sisab_form():
     from . import sisab
 
     with console.status("Reading the SISAB report form ..."):
-        return sisab.Client().open()
+        for attempt in range(1, 4):
+            try:
+                return sisab.Client().open()
+            except sisab.SisabError:
+                raise
+            except Exception as ex:  # the site drops connections when busy
+                if attempt == 3:
+                    err.print(f"[red]Could not read the SISAB form: {ex}[/]")
+                    raise typer.Exit(1)
+                time.sleep(5 * attempt)
 
 
 @sisab_app.command("options")
@@ -966,6 +975,46 @@ def sisab_fetch(
                         for c, v in zip(df.columns, r)])
         console.print(t)
         console.print(f"[dim]{len(df):,} rows; first {min(30, len(df))} shown. Use -o FILE to save them all.[/]")
+
+
+@sisab_app.command("verify")
+def sisab_verify(
+    ctx: typer.Context,
+    delete: Annotated[bool, typer.Option(
+        "--delete", help="Delete cached answers that fail, so the next fetch asks the site again.")] = False,
+    max_rows: Annotated[int, typer.Option(help="Failures shown.")] = 20,
+):
+    """Check every cached answer against the query it is stored for.
+
+    Each CSV the site sends starts with its own summary of the filters it applied;
+    this compares it, and the table's rows and columns, with the stored query.
+    New answers get the same check before they are cached.
+    """
+    from . import sisab
+
+    cache = sisab.Cache(_store(ctx).root)
+    if not cache.dir.exists():
+        console.print("Nothing cached yet.")
+        return
+    form = _sisab_form()
+    with console.status("Checking cached answers ..."):
+        results = sisab.verify_cache(cache, form)
+    bad = [r for r in results if r[2].problems]
+    warned = [r for r in results if r[2].warnings and not r[2].problems]
+    console.print(f"{len(results):,} cached answers: {len(results) - len(bad):,} OK, {len(bad):,} wrong"
+                  + (f", {len(warned):,} with label differences" if warned else "") + ".")
+    for path, q, c in bad[:max_rows]:
+        what = f"{', '.join(map(str, q.months))} {q.row} x {q.col}" if q else path.name
+        err.print(f"[red]✗[/] {path.stem} ({what}): " + "; ".join(c.problems))
+    for path, q, c in warned[:max_rows]:
+        console.print(f"[yellow]![/] {path.stem}: " + "; ".join(c.warnings))
+    if bad and delete:
+        for path, _, _ in bad:
+            cache.remove(path)
+        console.print(f"Deleted {len(bad):,} wrong answers; fetch again to replace them.")
+    elif bad:
+        console.print("Run with --delete to remove them, then fetch again.")
+        raise typer.Exit(1)
 
 
 @sisab_app.command("irregular")
