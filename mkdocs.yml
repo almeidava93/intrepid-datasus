@@ -67,6 +67,7 @@ nav:
           - SQL cookbook: databases/sim/examples.md
           - Joins: databases/sim/joins.md
           - sim_do (death certificates): databases/sim/do.md
+      - SISAB (primary care): databases/sisab/index.md
   - Reference data:
       - Lookup tables: lookups/index.md
       - SIGTAP tables: lookups/sigtap.md
@@ -80,6 +81,7 @@ nav:
       - fetch: reference/fetch.md
       - query: reference/query.md
       - sigtap: reference/sigtap.md
+      - sisab: reference/sisab.md
       - cid10_sim: reference/cid10_sim.md
       - dictionary: reference/dictionary.md
       - dictionary_sim: reference/dictionary_sim.md
