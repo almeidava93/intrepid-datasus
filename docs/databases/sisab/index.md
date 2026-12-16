@@ -60,6 +60,7 @@ one used by SIA and SIM.
 | `--whole` | One request for the whole period instead of one per month. |
 | `-o FILE` | Save as `.csv` or `.parquet`. Without it, the first rows are printed. |
 | `--refresh` | Ask the site again even for cached months. |
+| `-w`, `--workers` | Requests sent at once, each in its own session (1–8, default 1). In a test, 8 workers fetched 8 months in 33 s, against about 26 s per month one at a time; at 32 at once the site started returning errors. The site is public: keep it modest. |
 | `--timeout` | Seconds to wait with no answer before retrying (default 180; each request is tried 4 times). Raise it for heavy queries. |
 
 ## Pitfalls

@@ -532,25 +532,61 @@ class Cache:
         self.path(q).with_suffix(".json").write_text(json.dumps(asdict(q), ensure_ascii=False, indent=1))
 
 
+MAX_WORKERS = 8  # a public server: 16 at once worked, 32 got an error back; stay well below
+
+
 def fetch(q: Query, cache: Cache | None = None, client: Client | None = None, by_month: bool = True,
-          progress: Callable[[Query, str, float], None] | None = None) -> pd.DataFrame:
-    """Run a query in parts (see ``split``), reusing cached parts, and return one long table."""
-    client = client or Client()
+          progress: Callable[[Query, str, float], None] | None = None, workers: int = 1,
+          timeout: float = DEFAULT_TIMEOUT) -> pd.DataFrame:
+    """Run a query in parts (see ``split``), reusing cached parts, and return one long table.
+
+    ``workers`` > 1 sends that many requests at once, each in its own session (a
+    ``Client`` is not shared between threads). Each part is cached as soon as it
+    arrives, so a failure keeps what was already fetched. ``client``, if given, is
+    used for every part instead (tests pass a fake one).
+    """
+    if not 1 <= workers <= MAX_WORKERS:
+        raise ValueError(f"workers must be between 1 and {MAX_WORKERS}.")
     q.validate()
-    frames = []
-    for part in split(q, by_month):
-        t0 = time.time()
+    parts = split(q, by_month)
+    raws: dict[int, bytes] = {}
+    todo = []
+    for i, part in enumerate(parts):
         raw = cache.get(part) if cache else None
-        status = "cached"
         if raw is None:
-            raw = client.export(part)
-            status = "fetched"
-            if cache:
-                cache.put(part, raw)
-        rep = parse_csv(raw.decode("latin-1"))
-        frames.append(tidy(rep, part))
-        if progress:
-            progress(part, status, time.time() - t0)
+            todo.append(i)
+        else:
+            raws[i] = raw
+            if progress:
+                progress(part, "cached", 0.0)
+
+    def run(i: int) -> tuple[int, bytes, float]:
+        t0 = time.time()
+        raw = (client or Client(timeout=timeout)).export(parts[i])
+        if cache:
+            cache.put(parts[i], raw)
+        return i, raw, time.time() - t0
+
+    if workers == 1:
+        for i in todo:
+            _, raws[i], secs = run(i)
+            if progress:
+                progress(parts[i], "fetched", secs)
+    else:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(run, i) for i in todo]
+            try:
+                for fut in as_completed(futures):
+                    i, raws[i], secs = fut.result()
+                    if progress:
+                        progress(parts[i], "fetched", secs)
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                raise
+    frames = [tidy(parse_csv(raws[i].decode("latin-1")), part) for i, part in enumerate(parts)]
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 

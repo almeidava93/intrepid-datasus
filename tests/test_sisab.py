@@ -239,3 +239,62 @@ def test_cli_irregular(tmp_path):
     assert pd.read_csv(out)["regra"].tolist() == ["drop", "jump"]
     r = CliRunner().invoke(app, ["sisab", "irregular", str(path), "-p", "Visita Domiciliar", "-o", str(out)])
     assert pd.read_csv(out)["regra"].tolist() == ["zero"] * 3
+
+
+class FakeClient:
+    """Answers every part with CSV, after a delay; records how many ran at once."""
+
+    def __init__(self, delay=0.05, fail_on=None):
+        import threading
+
+        self.delay, self.fail_on = delay, fail_on
+        self.lock = threading.Lock()
+        self.running = self.peak = self.calls = 0
+
+    def export(self, q):
+        import time
+
+        with self.lock:
+            self.calls += 1
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+        try:
+            time.sleep(self.delay)
+            if q.months == [self.fail_on]:
+                raise sisab.SisabError("boom")
+            return CSV.encode("latin-1")
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+def _year_query():
+    return sisab.Query(months=list(range(202401, 202413)), row="municipio", col="competencia",
+                       producao="atendimento-individual")
+
+
+@pytest.mark.parametrize("workers", [1, 2, 4, 8])
+def test_fetch_parallel_same_result_and_bounded(tmp_path, workers):
+    fake = FakeClient()
+    df = sisab.fetch(_year_query(), cache=sisab.Cache(tmp_path), client=fake, workers=workers)
+    assert fake.calls == 12 and fake.peak == workers
+    seq = sisab.fetch(_year_query(), client=FakeClient(delay=0), workers=1)
+    pd.testing.assert_frame_equal(df, seq)  # parts come back in month order whatever finishes first
+
+
+def test_fetch_parallel_skips_cached_and_keeps_done_parts_on_failure(tmp_path):
+    cache = sisab.Cache(tmp_path)
+    q = _year_query()
+    parts = sisab.split(q)
+    cache.put(parts[0], CSV.encode("latin-1"))
+    fake = FakeClient(fail_on=202406)
+    with pytest.raises(sisab.SisabError):
+        sisab.fetch(q, cache=cache, client=fake, workers=2)
+    assert fake.calls <= 11  # January came from the cache
+    cached = [p.months[0] for p in parts if cache.get(p) is not None]
+    assert 202401 in cached and 202406 not in cached and len(cached) >= 5
+
+
+def test_fetch_workers_limit():
+    with pytest.raises(ValueError, match="between 1 and 8"):
+        sisab.fetch(_year_query(), client=FakeClient(), workers=9)

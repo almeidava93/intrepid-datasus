@@ -874,6 +874,9 @@ def sisab_fetch(
     refresh: Annotated[bool, typer.Option(help="Ignore cached answers and ask the site again.")] = False,
     timeout: Annotated[int, typer.Option(
         help="Seconds to wait without an answer before retrying a request (4 tries). Raise it for heavy queries.")] = 180,
+    workers: Annotated[int, typer.Option(
+        "--workers", "-w", min=1, max=8,
+        help="Requests sent at once, each in its own session (1-8). 8 fetches a year in about a minute. The site is public: keep it modest.")] = 1,
 ):
     """Download a SISAB production report for a range of months.
 
@@ -943,7 +946,7 @@ def sisab_fetch(
         console.print(f"[green]✓[/] [{done}/{len(parts)}] {months}{where}: {status} ({secs:.1f}s)")
 
     try:
-        df = sisab.fetch(query, cache=cache, client=sisab.Client(timeout=timeout), by_month=not whole, progress=progress)
+        df = sisab.fetch(query, cache=cache, by_month=not whole, progress=progress, workers=workers, timeout=timeout)
     except (sisab.SisabError, ValueError) as ex:
         err.print(f"[red]{ex}[/]")
         raise typer.Exit(1)
