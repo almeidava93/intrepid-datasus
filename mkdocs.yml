@@ -68,6 +68,14 @@ nav:
           - Joins: databases/sim/joins.md
           - sim_do (death certificates): databases/sim/do.md
       - SISAB (primary care): databases/sisab/index.md
+      - CNES (facilities):
+          - Overview: databases/cnes/index.md
+          - Pitfalls: databases/cnes/data-notes.md
+          - SQL cookbook: databases/cnes/examples.md
+          - Joins: databases/cnes/joins.md
+          - cnes_st (facilities): databases/cnes/st.md
+          - cnes_ep (teams): databases/cnes/ep.md
+          - cnes_pf (professionals): databases/cnes/pf.md
   - Reference data:
       - Lookup tables: lookups/index.md
       - SIGTAP tables: lookups/sigtap.md
@@ -85,6 +93,7 @@ nav:
       - cid10_sim: reference/cid10_sim.md
       - dictionary: reference/dictionary.md
       - dictionary_sim: reference/dictionary_sim.md
+      - dictionary_cnes: reference/dictionary_cnes.md
 
 markdown_extensions:
   - admonition

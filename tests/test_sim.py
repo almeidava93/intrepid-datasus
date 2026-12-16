@@ -51,12 +51,12 @@ DO_ALL = {n.upper() for n, _ in DO_2022 + DO_1996} | {
 
 # ------------------------------------------------------------------ registry
 def test_databases_keep_sia_as_it_was():
-    assert list(c.DATABASES) == ["SIA", "SIM"] and c.DEFAULT_DATABASES == ("SIA",)
+    assert list(c.DATABASES)[:2] == ["SIA", "SIM"] and c.DEFAULT_DATABASES == ("SIA",)
     assert c.DATABASES["SIA"].types is c.REGISTRY and c.DATABASES["SIA"].default == c.DEFAULT_TABLES == ("PA",)
     assert "DO" not in c.REGISTRY  # REGISTRY stays SIA's
     assert all(ft.id == ft.code and ft.database == "SIA" and ft.period == "month" for ft in c.REGISTRY.values())
     assert c.file_type("PA") is c.PA and c.file_type("pa") is c.PA and c.file_type("SIM/DO") is c.DO
-    assert c.all_types()[-1] is c.DO and c.all_eras()[-1] is c.DO.eras[0]
+    assert c.all_types()[len(c.REGISTRY)] is c.DO and c.DO.eras[0] in c.all_eras()
 
 
 def test_do_registered():
@@ -154,16 +154,16 @@ def test_select_by_year():
 def test_parse_databases_and_tables():
     assert c.parse_databases(None) == [c.DATABASES["SIA"]] and c.parse_databases("SIM") == [c.DATABASES["SIM"]]
     assert [d.code for d in c.parse_databases("sim, sia")] == ["SIA", "SIM"]
-    assert [d.code for d in c.parse_databases("all")] == ["SIA", "SIM"]
+    assert [d.code for d in c.parse_databases("all")] == list(c.DATABASES)
     with pytest.raises(ValueError, match="unknown database"):
         c.parse_databases("sih")
 
     assert c.parse_tables(None) == [c.PA] and c.parse_tables("all") == list(c.REGISTRY.values())  # as before
     assert c.parse_tables(None, "sim") == [c.DO] and c.parse_tables("do", "sim") == [c.DO]
     assert c.parse_tables("all", "sim") == [c.DO]
-    assert c.parse_tables(None, "all") == [c.PA, c.DO]
+    assert c.parse_tables(None, "all") == [c.PA, c.DO, *(db.types[t] for db in list(c.DATABASES.values())[2:] for t in db.default)]
     assert c.parse_tables("do,bi", "sia,sim") == [c.BI, c.DO]
-    assert c.parse_tables("all", "all") == [*c.REGISTRY.values(), c.DO]
+    assert c.parse_tables("all", "all") == c.all_types()
     with pytest.raises(ValueError, match="do is a SIM table: add --database sim"):
         c.parse_tables("do")
     with pytest.raises(ValueError, match="pa is a SIA table"):

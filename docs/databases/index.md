@@ -15,7 +15,7 @@ are published and exposes each one as SQL tables.
 | **SIM** — *Sistema de Informações sobre Mortalidade* | a death certificate | **Available** (deaths by state of residence, 1996 onward, plus the preliminary current year) | [SIM overview](sim/index.md) |
 | **SISAB** — *Sistema de Informação em Saúde para a Atenção Básica* | a cell of an aggregated primary care report (not on the FTP: fetched from the SISAB report site) | **Available** (Apr/2013 onward) | [SISAB](sisab/index.md) |
 | SINASC — *Sistema de Informações sobre Nascidos Vivos* | a live birth | Planned | — |
-| CNES — *Cadastro Nacional de Estabelecimentos de Saúde* | a health facility, its beds, equipment and professionals, per month | Planned | — |
+| **CNES** — *Cadastro Nacional de Estabelecimentos de Saúde* | a health facility, a health team, or a professional's link to a facility, as registered in a month | **Available** (facilities and professionals from Aug/2005, teams from Apr/2007; beds and equipment files planned) | [CNES overview](cnes/index.md) |
 | SINAN — *Sistema de Informação de Agravos de Notificação* | a case of a notifiable disease (dengue, tuberculosis, ...) | Planned | — |
 
 Shared reference data used by several systems (states, SIGTAP procedures, ICD-10, CBO
@@ -35,11 +35,11 @@ across them. They do share **codes**, which is what lets you compare and combine
 |---|---|---|
 | IBGE municipality code (6 digits, no check digit) | where the facility is, where the patient lives | first 2 digits join [`ufs.ibge`](../lookups/index.md#ufs) |
 | State (`uf`) | the state whose file a row came from | partition column `uf` on every table, joins [`ufs`](../lookups/index.md#ufs) |
-| CNES code (7 digits) | a health facility | e.g. `pa.PA_CODUNI`, `apac.AP_CODUNI` |
+| CNES code (7 digits) | a health facility | `cnes_st.CNES`; e.g. `pa.PA_CODUNI`, `apac.AP_CODUNI` |
 | SIGTAP procedure code (10 digits) | a procedure, medicine or device, since 2008 | joins [`procedimentos`](../lookups/index.md#procedimentos) |
 | ICD-10 code (no dot, `J189`) | a diagnosis (SIA) or a cause of death (SIM) | joins [`cid10`](../lookups/index.md#cid10) |
-| CBO code (6 digits) | a professional's occupation | joins [`ocupacoes`](../lookups/index.md#ocupacoes) |
-| Competência (`YYYYMM`) | the month a record was processed | partition column `competencia` (SIA); SIM has a year, `ano` |
+| CBO code (6 digits) | a professional's occupation | `cnes_pf.CBO`, `pa.PA_CBOCOD`; joins [`ocupacoes`](../lookups/index.md#ocupacoes) |
+| Competência (`YYYYMM`) | the month a record was processed (SIA), or the month of a register snapshot (CNES) | partition column `competencia` (SIA, CNES); SIM has a year, `ano` |
 
 See [Key concepts](../concepts.md) for what each of these means.
 
@@ -52,7 +52,8 @@ See [Key concepts](../concepts.md) for what each of these means.
 | How many hospital admissions, for what, how long, how much? | SIH (planned) |
 | How many people died, of what, where, at what age? | SIM |
 | How many babies were born, birth weight, prenatal visits? | SINASC (planned) |
-| Which facilities exist, with which beds and equipment? | CNES (planned) |
+| Which facilities exist, of which type, where? How many health teams and doctors? | CNES |
+| Which beds and equipment does each facility have? | CNES (beds in `cnes_st`; equipment file planned) |
 
 SIA and SIH only cover care **paid by SUS**, not private care or care paid by health
 insurance. Much of primary care is recorded in e-SUS APS (SISAB), which is not published
