@@ -273,6 +273,21 @@ def test_sim_views(store):
 # ------------------------------------------------------------------- CLI
 runner = CliRunner()
 
+# Rich draws header rows with heavy borders on some terminals (┃ on Linux CI) and light
+# ones (│) on others: compare cell text, not border characters.
+_BORDERS = "│┃|"
+
+
+def rows(output: str) -> list[list[str]]:
+    """The table rows of a CLI output, as lists of stripped cell texts."""
+    out = []
+    for ln in output.splitlines():
+        if ln[:1] in _BORDERS:
+            for b in _BORDERS[1:]:
+                ln = ln.replace(b, _BORDERS[0])
+            out.append([c.strip() for c in ln.strip(_BORDERS[0]).split(_BORDERS[0])])
+    return out
+
 
 def run(store, *args):
     return runner.invoke(app, ["--data-dir", str(store.root), *args])
@@ -286,9 +301,10 @@ def test_cli_status_by_database(store):
     assert r.exit_code == 0, r.output
     assert "sim do (Declarações de Óbito)" in r.output and "pa (" not in r.output
     assert "Years" in r.output and "1996" in r.output and "2026" in r.output
-    assert "│ AC    │     2 │ 1996 │ 2022 │   25" in r.output  # 25 years missing in between
+    assert ["AC", "2", "1996", "2022", "25"] in [r_[:5] for r_ in rows(r.output)]  # 25 years missing in between
     r = run(store, "status", "-D", "sim", "--by", "year")  # one row per year, states counted
-    assert "│ Year  │ States │" in r.output and "│ 2022  │      1 │    3 │" in r.output
+    table = rows(r.output)
+    assert table[0] == ["Year", "States", "Rows", "Size"] and ["2022", "1", "3"] in [r_[:3] for r_ in table]
     r = run(store, "status", "-D", "all", "-T", "all", "--by", "month")
     assert r.exit_code == 0, r.output
     assert "pa (" in r.output and "sim do" in r.output
@@ -306,9 +322,9 @@ def test_cli_remove_and_schema(store):
     assert r.exit_code == 0, r.output
     assert "View sim_do" in r.output and "idade_anos" in r.output and "UNDERLYING" in r.output
     # no column without a description (contador is looked up as CONTADOR)
-    lines = [ln for ln in r.output.splitlines() if ln.startswith("│ ") and "│" in ln[2:]]
-    starts = [ln for ln in lines if ln[2:].split("│")[0].strip()]
-    assert all(ln.split("│")[3].strip() for ln in starts), [ln for ln in starts if not ln.split("│")[3].strip()]
+    starts = [r_ for r_ in rows(r.output)[1:] if len(r_) == 3 and r_[0]]  # first line of each column's row
+    expected = len({c.upper() for c, _ in DO_1996 + DO_2022}) + 3 + len(dictionary_sim.DO_DERIVED)
+    assert len(starts) == expected and all(r_[2] for r_ in starts), [r_ for r_ in starts if not r_[2]]
 
 
 def test_cli_fetch_and_available_sim(store, monkeypatch):
