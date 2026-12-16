@@ -759,6 +759,316 @@ def sigtap_search(
     _print_result(con, f"""SELECT codigo, nome, complexidade, financiamento, valor_ambulatorial,
         primeira_versao, ultima_versao, ativo FROM procedimentos WHERE {where} ORDER BY codigo""", max_rows)
 
+# -------------------------------------------------------------------- sisab
+sisab_app = typer.Typer(
+    help="SISAB primary care production reports (sisab.saude.gov.br Relatório de Produção), "
+         "fetched by replaying the site's form over HTTP.",
+    no_args_is_help=True,
+)
+app.add_typer(sisab_app, name="sisab")
+
+
+def _csv_list(value: str | None) -> list[str]:
+    return [v.strip() for v in value.split(",") if v.strip()] if value else []
+
+
+def _sisab_form():
+    from . import sisab
+
+    with console.status("Reading the SISAB report form ..."):
+        for attempt in range(1, 4):
+            try:
+                return sisab.Client().open()
+            except sisab.SisabError:
+                raise
+            except Exception as ex:  # the site drops connections when busy
+                if attempt == 3:
+                    err.print(f"[red]Could not read the SISAB form: {ex}[/]")
+                    raise typer.Exit(1)
+                time.sleep(5 * attempt)
+
+
+@sisab_app.command("options")
+def sisab_options(
+    dimension: Annotated[Optional[str], typer.Argument(
+        help="A dimension or filter name (e.g. sexo, tipo-equipe, local-atendimento) to list its values.")] = None,
+):
+    """List the dimensions usable as --row/--col/--filter, or the values of one of them."""
+    from . import sisab
+
+    if dimension is None:
+        t = Table(title="SISAB dimensions")
+        for c in ("Name", "Label", "Row", "Column", "Filter", "Production type"):
+            t.add_column(c)
+        types = {v: k for k, v in sisab.PRODUCTION_TYPES.items()}
+        for d in sisab.DIMENSIONS:
+            filt = "yes" if d.alias in sisab.FILTERS else ("--cid" if d.alias == "cid" else
+                                                            "--sigtap" if d.alias == "sigtap" else "")
+            t.add_row(d.alias, d.label, "yes", "" if d.row_only else "yes", filt, types.get(d.producao, ""))
+        console.print(t)
+        console.print("Production types (--producao): " + ", ".join(sisab.PRODUCTION_TYPES))
+        console.print("Geographies (--geo): " + ", ".join(sisab.GEO_LEVELS)
+                      + ". Values: `datasus sisab options <name>`. CID/CIAP and SIGTAP codes: `datasus sisab codes`.")
+        return
+    if dimension not in sisab.FILTERS:
+        raise typer.BadParameter(f"{dimension!r} has no list of values. Choose from: {', '.join(sisab.FILTERS)}")
+    form = _sisab_form()
+    t = Table(title=dimension)
+    t.add_column("Value")
+    t.add_column("Label")
+    for v, label in form.selects.get(form.field_name(sisab.FILTERS[dimension]), []):
+        if v:
+            t.add_row(v, label)
+    console.print(t)
+
+
+@sisab_app.command("codes")
+def sisab_codes(
+    text: Annotated[str, typer.Argument(help="Code prefix (F32, P76, 0301) or words in the name (accents ignored).")],
+    sigtap: Annotated[bool, typer.Option("--sigtap", help="Search SIGTAP procedures instead of CID/CIAP.")] = False,
+    max_rows: Annotated[int, typer.Option(help="Rows shown.")] = 50,
+):
+    """Find CID-10/CIAP-2 (or SIGTAP) codes the report accepts, for --cid / --sigtap."""
+    from . import sisab
+
+    form = _sisab_form()
+    found = sisab.search(form.codes["sigtap" if sigtap else "cid"], text)
+    t = Table()
+    t.add_column("Use as")
+    t.add_column("Label")
+    for code, label in found[:max_rows]:
+        use = code if sigtap else (code[:-2] if code.endswith("-1") else "ciap:" + code[:-2])
+        t.add_row(use, label)
+    console.print(t)
+    console.print(f"[dim]{len(found)} match(es)[/]")
+
+
+@sisab_app.command("months")
+def sisab_months():
+    """Show the range of months the report offers."""
+    ms = _sisab_form().months
+    console.print(f"{len(ms)} months: {fmt_comp(ms[0])} to {fmt_comp(ms[-1])}.")
+
+
+@sisab_app.command("fetch")
+def sisab_fetch(
+    ctx: typer.Context,
+    start: FromOpt = None,
+    end: ToOpt = None,
+    row: Annotated[str, typer.Option("--row", "-r", help="Row dimension (see `datasus sisab options`).")] = "uf",
+    col: Annotated[str, typer.Option("--col", "-c", help="Column dimension.")] = "tipo-producao",
+    producao: Annotated[Optional[str], typer.Option(
+        "--producao", "-p",
+        help="Production type: atendimento-individual, atendimento-odontologico, procedimento, visita-domiciliar. "
+             "Set automatically when a dimension or code needs one.")] = None,
+    states: Annotated[Optional[str], typer.Option(
+        "--states", "-s", help="Only these states, e.g. 'SP,RJ' or a region name (Nordeste).")] = None,
+    municipios: Annotated[Optional[str], typer.Option(
+        "--municipios", "-m", help="Only these municipalities: IBGE codes (6 or 7 digits), comma-separated.")] = None,
+    regioes_saude: Annotated[Optional[str], typer.Option(
+        "--regioes-saude", help="Only these health regions: ids as in the report's 'Cod Região de Saúde'.")] = None,
+    filters: Annotated[Optional[list[str]], typer.Option(
+        "--filter", "-F", help="Filter as name=v1,v2, e.g. sexo=1 or local-atendimento=1,4. Repeatable. "
+                               "Values: `datasus sisab options <name>`.")] = None,
+    cid: Annotated[Optional[str], typer.Option(
+        help="CID-10 / CIAP-2 codes, e.g. 'F32,F33,ciap:P76' (only Atendimento Individual). "
+             "Each code matches only itself: list subcodes (F320, F321, ...) too if wanted.")] = None,
+    sigtap: Annotated[Optional[str], typer.Option(help="SIGTAP procedure codes (only Procedimento).")] = None,
+    age: Annotated[Optional[str], typer.Option(help="Age range, e.g. 10-19.")] = None,
+    age_days: Annotated[bool, typer.Option("--age-days", help="The --age range is in days, not years.")] = False,
+    whole: Annotated[bool, typer.Option(
+        "--whole", help="One query for all months instead of one per month (fewer requests, more timeouts).")] = False,
+    output: Annotated[Optional[Path], typer.Option(
+        "--output", "-o", help="Write the result to .csv or .parquet (long format: one row per cell).")] = None,
+    refresh: Annotated[bool, typer.Option(help="Ignore cached answers and ask the site again.")] = False,
+    timeout: Annotated[int, typer.Option(
+        help="Seconds to wait without an answer before retrying a request (4 tries). Raise it for heavy queries.")] = 180,
+    workers: Annotated[int, typer.Option(
+        "--workers", "-w", min=1, max=8,
+        help="Requests sent at once, each in its own session (1-8). 8 fetches a year in about a minute. The site is public: keep it modest.")] = 1,
+):
+    """Download a SISAB production report for a range of months.
+
+    Each month (and each state, for --municipios) is one request to the site; answers
+    are cached under <data-dir>/sisab/raw, so an interrupted run resumes where it stopped.
+
+    Example: adolescents' depression visits by municipality and month, São Paulo state:
+
+      datasus sisab fetch --from 2023 --to 2023 --states SP --row municipio --col competencia
+        --cid F32,F33,ciap:P76 --age 10-19 -o depressao_sp.parquet
+    """
+    from . import sisab
+
+    if not start:
+        raise typer.BadParameter("--from is required.")
+    try:
+        s = catalog.parse_period(start, is_end=False)
+        e = catalog.parse_period(end, is_end=True) if end else catalog.parse_period(start, is_end=True)
+    except ValueError as ex:
+        raise typer.BadParameter(str(ex)) from None
+    geo, places = "brasil", []
+    if sum(bool(x) for x in (states, municipios, regioes_saude)) > 1:
+        raise typer.BadParameter("Use only one of --states, --municipios, --regioes-saude.")
+    if states:
+        st = _states(states)
+        if st is not None:
+            geo, places = "uf", sorted(st)
+    elif municipios:
+        geo, places = "municipio", [m[:6] for m in _csv_list(municipios)]
+    elif regioes_saude:
+        geo, places = "regiao-saude", _csv_list(regioes_saude)
+    fdict: dict[str, list[str]] = {}
+    for f in filters or []:
+        name, _, values = f.partition("=")
+        if not values:
+            raise typer.BadParameter(f"--filter {f!r}: expected name=v1,v2")
+        fdict.setdefault(name.strip(), []).extend(_csv_list(values))
+    age_range = None
+    if age:
+        m = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", age)
+        if not m:
+            raise typer.BadParameter("--age: expected a range like 10-19.")
+        age_range = (int(m.group(1)), int(m.group(2)))
+    query = sisab.Query(
+        months=catalog.months(s, e), row=row, col=col, geo=geo, places=places, producao=producao or "",
+        filters=fdict, cids=_csv_list(cid), sigtap=_csv_list(sigtap), age=age_range,
+        age_unit="dias" if age_days else "ano",
+    )
+    try:
+        query.validate()
+    except ValueError as ex:
+        raise typer.BadParameter(str(ex)) from None
+    parts = sisab.split(query, by_month=not whole)
+    cache = sisab.Cache(_store(ctx).root)
+    if refresh:
+        for p in parts:
+            cache.path(p).unlink(missing_ok=True)
+    cached = sum(cache.get(p) is not None for p in parts)
+    console.print(f"{len(parts)} request(s), {cached} already cached.")
+    done = 0
+
+    def progress(part, status, secs):
+        nonlocal done
+        done += 1
+        where = f" {part.places[0][:2]}" if part.geo == "municipio" else ""
+        months = fmt_comp(part.months[0]) + (f"..{fmt_comp(part.months[-1])}" if len(part.months) > 1 else "")
+        console.print(f"[green]✓[/] [{done}/{len(parts)}] {months}{where}: {status} ({secs:.1f}s)")
+
+    try:
+        df = sisab.fetch(query, cache=cache, by_month=not whole, progress=progress, workers=workers, timeout=timeout)
+    except (sisab.SisabError, ValueError) as ex:
+        err.print(f"[red]{ex}[/]")
+        raise typer.Exit(1)
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if output.suffix.lower() == ".parquet":
+            df.to_parquet(output, index=False)
+        else:
+            df.to_csv(output, index=False)
+        console.print(f"Wrote {len(df):,} rows to {output}.")
+    else:
+        t = Table()
+        for c in df.columns:
+            t.add_column(c, justify="right" if c == "quantidade" else "left")
+        for r in df.head(30).itertuples(index=False):
+            t.add_row(*[f"{v:,}" if isinstance(v, int) and not isinstance(v, bool) and c == "quantidade" else str(v)
+                        for c, v in zip(df.columns, r)])
+        console.print(t)
+        console.print(f"[dim]{len(df):,} rows; first {min(30, len(df))} shown. Use -o FILE to save them all.[/]")
+
+
+@sisab_app.command("verify")
+def sisab_verify(
+    ctx: typer.Context,
+    delete: Annotated[bool, typer.Option(
+        "--delete", help="Delete cached answers that fail, so the next fetch asks the site again.")] = False,
+    max_rows: Annotated[int, typer.Option(help="Failures shown.")] = 20,
+):
+    """Check every cached answer against the query it is stored for.
+
+    Each CSV the site sends starts with its own summary of the filters it applied;
+    this compares it, and the table's rows and columns, with the stored query.
+    New answers get the same check before they are cached.
+    """
+    from . import sisab
+
+    cache = sisab.Cache(_store(ctx).root)
+    if not cache.dir.exists():
+        console.print("Nothing cached yet.")
+        return
+    form = _sisab_form()
+    with console.status("Checking cached answers ..."):
+        results = sisab.verify_cache(cache, form)
+    bad = [r for r in results if r[2].problems]
+    warned = [r for r in results if r[2].warnings and not r[2].problems]
+    console.print(f"{len(results):,} cached answers: {len(results) - len(bad):,} OK, {len(bad):,} wrong"
+                  + (f", {len(warned):,} with label differences" if warned else "") + ".")
+    for path, q, c in bad[:max_rows]:
+        what = f"{', '.join(map(str, q.months))} {q.row} x {q.col}" if q else path.name
+        err.print(f"[red]✗[/] {path.stem} ({what}): " + "; ".join(c.problems))
+    for path, q, c in warned[:max_rows]:
+        console.print(f"[yellow]![/] {path.stem}: " + "; ".join(c.warnings))
+    if bad and delete:
+        for path, _, _ in bad:
+            cache.remove(path)
+        console.print(f"Deleted {len(bad):,} wrong answers; fetch again to replace them.")
+    elif bad:
+        console.print("Run with --delete to remove them, then fetch again.")
+        raise typer.Exit(1)
+
+
+@sisab_app.command("irregular")
+def sisab_irregular(
+    path: Annotated[Path, typer.Argument(help="A file written by `datasus sisab fetch -o` (.csv or .parquet), "
+                                              "with municipalities (or other places) as rows and one row per month.")],
+    producao: Annotated[str, typer.Option(
+        "--producao", "-p", help="When the file has a tipo_producao column: the type to check.")] = "Atendimento Individual",
+    ratio: Annotated[float, typer.Option(help="Flag a month at least this many times larger, or this many times "
+                                              "smaller, than the previous month.")] = 3.0,
+    min_volume: Annotated[int, typer.Option(help="Skip the change rules when both months are below this count.")] = 100,
+    output: Annotated[Optional[Path], typer.Option("--output", "-o", help="Write all flags to .csv or .parquet.")] = None,
+    max_rows: Annotated[int, typer.Option(help="Flags shown.")] = 40,
+):
+    """Flag municipality-months that look like reporting problems, with the reason.
+
+    Rules: missing (no row for a month), zero (0 in a month), drop / jump (the count
+    changed by --ratio or more from the previous month).
+    """
+    import pandas as pd
+
+    from . import sisab
+
+    df = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path, dtype=str)
+    df["competencia"] = df["competencia"].astype(int)
+    df["quantidade"] = pd.to_numeric(df["quantidade"])
+    if "tipo_producao" in df.columns:
+        if producao not in set(df["tipo_producao"]):
+            raise typer.BadParameter(f"{producao!r} not in the file: {', '.join(sorted(set(df['tipo_producao'])))}")
+        df = df[df["tipo_producao"] == producao].drop(columns="tipo_producao")
+    keys = [c for c in df.columns if c not in ("competencia", "quantidade")]
+    if df.duplicated(keys + ["competencia"]).any():
+        err.print(f"[red]More than one row per place and month (columns {', '.join(keys)}). "
+                  "Fetch with --col competencia or --col tipo-producao.[/]")
+        raise typer.Exit(1)
+    flags = sisab.irregular(df, ratio=ratio, min_volume=min_volume, keys=tuple(keys))
+    places = flags[keys].drop_duplicates()
+    counts = flags["regra"].value_counts()
+    console.print(f"{len(flags):,} flags in {len(places):,} of {len(df[keys].drop_duplicates()):,} places: "
+                  + ", ".join(f"{r} {counts.get(r, 0):,}" for r in sisab.RULES))
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        flags.to_parquet(output, index=False) if output.suffix.lower() == ".parquet" else flags.to_csv(output, index=False)
+        console.print(f"Wrote {len(flags):,} flags to {output}.")
+    t = Table()
+    for c in keys + ["regra", "motivo"]:
+        t.add_column(c)
+    for r in flags.head(max_rows).itertuples(index=False):
+        d = r._asdict()
+        t.add_row(*[str(d[c]) for c in keys + ["regra", "motivo"]])
+    console.print(t)
+    if len(flags) > max_rows:
+        console.print(f"[dim]first {max_rows} shown; use -o FILE for all.[/]")
+
 
 if __name__ == "__main__":
     app()

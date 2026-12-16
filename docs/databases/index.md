@@ -13,6 +13,7 @@ are published and exposes each one as SQL tables.
 | **SIA/SUS** — *Sistema de Informações Ambulatoriais* | an outpatient procedure paid by SUS: consultations, exams, medicines, chemotherapy, dialysis, mental health care, ... | **Available** (all 14 file types, Jul/1994 onward) | [SIA overview](sia/index.md) |
 | SIH/SUS — *Sistema de Informações Hospitalares* | a hospital admission paid by SUS (AIH) | Planned | — |
 | **SIM** — *Sistema de Informações sobre Mortalidade* | a death certificate | **Available** (deaths by state of residence, 1996 onward, plus the preliminary current year) | [SIM overview](sim/index.md) |
+| **SISAB** — *Sistema de Informação em Saúde para a Atenção Básica* | a cell of an aggregated primary care report (not on the FTP: fetched from the SISAB report site) | **Available** (Apr/2013 onward) | [SISAB](sisab/index.md) |
 | SINASC — *Sistema de Informações sobre Nascidos Vivos* | a live birth | Planned | — |
 | CNES — *Cadastro Nacional de Estabelecimentos de Saúde* | a health facility, its beds, equipment and professionals, per month | Planned | — |
 | SINAN — *Sistema de Informação de Agravos de Notificação* | a case of a notifiable disease (dengue, tuberculosis, ...) | Planned | — |
